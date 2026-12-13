@@ -7125,19 +7125,26 @@ document.addEventListener('click', function (event) {
     // A server-provided human-readable amount is authoritative and must never
     // be scaled again.
     const explicit = tx.amountFormatted ?? tx.formattedAmount ?? tx.displayAmount;
-    if(explicit !== undefined && explicit !== null && explicit !== '') return foxGroupNumber(explicit);
     const amountValue = tx.amount ?? tx.quantity ?? tx.value;
-    const decimalsRaw = tx.decimals ?? tx.tokenDecimals ?? tx.__resolvedDecimals ?? (meme && meme.decimals) ?? (isNative ? 8 : null);
+    const decimalsRaw = tx.decimals ?? tx.tokenDecimals ?? tx.__resolvedDecimals ?? (meme && meme.decimals) ?? 8;
     const decimals = Number(decimalsRaw);
+    if(explicit !== undefined && explicit !== null && explicit !== '') {
+      const compact=String(explicit).replace(/[\s,٬]/g,'');
+      // Some older Foxchain records incorrectly labelled raw base units as
+      // formatted amounts. Repair those legacy values too (only large integer
+      // base-unit values; preserve genuine small/human-readable amounts).
+      if(/^-?\d+$/.test(compact) && Number.isInteger(decimals) && decimals>0 && decimals<=30){
+        try { if(BigInt(compact.replace('-','')) >= 10n**BigInt(decimals)) return foxFormatExactAmount(compact,decimals); } catch(_){}
+      }
+      return foxGroupNumber(explicit);
+    }
     const rawCandidate = tx.rawAmount ?? tx.amountRaw ?? tx.valueRaw ?? (tx.amountIsRaw === true ? amountValue : null);
     const isIntegerBaseAmount = amountValue !== undefined && amountValue !== null && /^-?\d+$/.test(String(amountValue).trim());
-    // Foxchain native FOX uses 8 decimals. For other assets, use the decimals
-    // obtained from transaction metadata / the token contract. This applies
-    // consistently to incoming and outgoing history and to the detail view.
-    // Only scale integer base-unit values; ordinary decimal human amounts stay
-    // untouched. The on-chain transaction itself is never modified.
-    const inferredRaw = rawCandidate == null && isIntegerBaseAmount && Number.isInteger(decimals) && decimals > 0 && decimals <= 30
-      ? amountValue : null;
+    // Foxchain history amounts are indexed in base units. Use the asset's
+    // on-chain decimals when known; Foxchain's default transfer unit is 8.
+    // This runs every time history is rebuilt, so previously stored entries
+    // are normalized too. Explicit human-formatted fields are left untouched.
+    const inferredRaw = rawCandidate == null && isIntegerBaseAmount ? amountValue : null;
     const raw = rawCandidate != null ? rawCandidate : inferredRaw;
     if(raw !== null && raw !== undefined && Number.isInteger(decimals) && decimals >= 0 && decimals <= 30){
       try { return foxFormatExactAmount(raw, decimals); } catch (_) {}
@@ -7292,38 +7299,63 @@ document.addEventListener('click', function (event) {
         const t = x => { let n=Number(x.timestamp||x.ts||x.createdAt||x.time||0); return n<1e12?n*1000:n; };
         return t(b)-t(a);
       });
-      // Resolve real asset names and images from Foxchain contract metadata where history records only IDs.
+      // Resolve official asset names/images from Foxchain index + on-chain metadata.
       const contractMetaCache = new Map();
+      const foxMetadataUrl = value => {
+        let u=String(value||'').trim(); if(!u) return '';
+        if(u.startsWith('ipfs://')) return 'https://ipfs.io/ipfs/'+u.slice(7).replace(/^ipfs\//,'');
+        if(u.startsWith('ar://')) return 'https://arweave.net/'+u.slice(5);
+        if(/^Qm[1-9A-HJ-NP-Za-km-z]{40,}$/.test(u)) return 'https://ipfs.io/ipfs/'+u;
+        return u;
+      };
+      const readFoxMetadata = async uri => {
+        const url=foxMetadataUrl(uri); if(!url || !/^https?:\/\//i.test(url)) return null;
+        try { const response=await fetch(url,{cache:'force-cache'}); if(!response.ok) return null; return await response.json(); } catch(_){ return null; }
+      };
       for (const tx of uniqueHistory) {
-        const contract = tx.contractAddress || tx.contract || tx.tokenAddress || tx.nftContract || tx.collectionAddress;
-        if (!contract) continue;
+        const contract = tx.contractAddress || tx.contract || tx.tokenAddress || tx.nftContract || tx.collectionAddress || (/^meme_/i.test(String(tx.token||tx.tokenId||'')) ? (tx.token||tx.tokenId) : '');
+        let meta={};
         try {
-          let meta = contractMetaCache.get(String(contract).toLowerCase());
-          if (!meta) { try { meta = await api('/api/contract/' + encodeURIComponent(contract)); } catch (_) { meta = {}; } }
-          meta = meta || {};
-          meta = meta.token || meta.metadata || meta.data || meta;
-          // If the node index has only an address/ID, query standard ERC-20
-          // metadata directly from the Foxchain JSON-RPC endpoint.
-          if ((!meta.name || !meta.symbol) && typeof ethers !== 'undefined' && Foxchain.rpc) {
-            try {
-              const provider = new ethers.providers.JsonRpcProvider(Foxchain.rpc);
-              const erc20 = new ethers.Contract(contract, ['function name() view returns (string)','function symbol() view returns (string)','function decimals() view returns (uint8)'], provider);
-              const vals = await Promise.allSettled([erc20.name(), erc20.symbol(), erc20.decimals()]);
-              if (!meta.name && vals[0].status==='fulfilled') meta.name=vals[0].value;
-              if (!meta.symbol && vals[1].status==='fulfilled') meta.symbol=vals[1].value;
-              if (meta.decimals==null && vals[2].status==='fulfilled') meta.decimals=Number(vals[2].value);
-            } catch (_) {}
+          if(contract){
+            meta=contractMetaCache.get(String(contract).toLowerCase());
+            if(!meta){ try { meta=await api('/api/contract/'+encodeURIComponent(contract)); } catch(_){ meta={}; } }
+            meta=meta||{}; meta=meta.token||meta.metadata||meta.data||meta;
+            if(typeof ethers!=='undefined' && Foxchain.rpc && /^0x[0-9a-f]{40}$/i.test(String(contract))){
+              try {
+                const provider=new ethers.providers.JsonRpcProvider(Foxchain.rpc);
+                const erc20=new ethers.Contract(contract,['function name() view returns (string)','function symbol() view returns (string)','function decimals() view returns (uint8)'],provider);
+                const vals=await Promise.allSettled([erc20.name(),erc20.symbol(),erc20.decimals()]);
+                if(!meta.name&&vals[0].status==='fulfilled')meta.name=vals[0].value;
+                if(!meta.symbol&&vals[1].status==='fulfilled')meta.symbol=vals[1].value;
+                if(meta.decimals==null&&vals[2].status==='fulfilled')meta.decimals=Number(vals[2].value);
+              }catch(_){}
+            }
+            contractMetaCache.set(String(contract).toLowerCase(),meta);
           }
-          contractMetaCache.set(String(contract).toLowerCase(), meta);
-          const tokenId = String(tx.tokenId ?? tx.nftId ?? tx.id ?? '');
-          const items = Array.isArray(meta.items) ? meta.items : [];
-          const nft = items.find(x => String(x.tokenId ?? x.nftId ?? x.id ?? '') === tokenId) || items[0];
-          tx.__resolvedAssetName = tx.assetName || tx.tokenName || tx.nftName || tx.name || (nft && (nft.name || nft.title)) || meta.name || meta.collectionName || meta.collection || meta.symbol || '';
-          tx.__resolvedImage = tx.imageUrl || tx.image || tx.tokenImage || tx.logo || (nft && (nft.imageUrl || nft.image || nft.imageURI)) || meta.imageUrl || meta.logo || '';
-          { const resolvedDecimals = Number(tx.decimals ?? tx.tokenDecimals ?? meta.decimals ?? meta.tokenDecimals ?? (nft && nft.decimals)); tx.__resolvedDecimals = Number.isFinite(resolvedDecimals) && resolvedDecimals >= 0 && resolvedDecimals <= 30 ? resolvedDecimals : undefined; }
-          if (meta.kind === 'nft' || tx.nftId != null || tx.tokenId != null) tx.__assetKind = 'nft';
-          else if (meta.kind === 'meme') tx.__assetKind = 'token';
-        } catch (_) {}
+          const tokenId=String(tx.tokenId??tx.nftId??tx.id??'');
+          const items=Array.isArray(meta.items)?meta.items:[];
+          let nft=items.find(x=>String(x.tokenId??x.nftId??x.id??'')===tokenId)||items[0]||null;
+          // If an NFT index entry has only its ID, resolve ERC-721/1155 URI on-chain.
+          if(!nft && contract && tokenId && typeof ethers!=='undefined' && Foxchain.rpc && /^0x[0-9a-f]{40}$/i.test(String(contract))){
+            try{
+              const provider=new ethers.providers.JsonRpcProvider(Foxchain.rpc);
+              const erc721=new ethers.Contract(contract,['function tokenURI(uint256) view returns (string)','function uri(uint256) view returns (string)'],provider);
+              let uri='';
+              try{uri=await erc721.tokenURI(tokenId);}catch(_){try{uri=await erc721.uri(tokenId);}catch(__){}}
+              if(uri){ uri=uri.replace(/\{id\}/g,BigInt(tokenId).toString(16).padStart(64,'0')); nft=await readFoxMetadata(uri); }
+            }catch(_){}
+          }
+          if(nft && typeof nft==='object' && !nft.image && nft.image_url)nft.image=nft.image_url;
+          const badIdName=v=>!v||/^meme_[a-z0-9_-]+$/i.test(String(v))||/^0x[0-9a-f]{40}$/i.test(String(v))||/^fox[a-z0-9]{20,}$/i.test(String(v));
+          const nameCandidates=[tx.assetName,tx.tokenName,tx.nftName,tx.name,nft&&(nft.name||nft.title),meta.name,meta.collectionName,meta.collection,meta.symbol];
+          tx.__resolvedAssetName=nameCandidates.find(v=>!badIdName(v))||'';
+          const imageCandidates=[tx.imageUrl,tx.image,tx.tokenImage,tx.logo,nft&&(nft.imageUrl||nft.image||nft.imageURI||nft.image_url),meta.imageUrl,meta.image,meta.logo];
+          tx.__resolvedImage=foxMetadataUrl(imageCandidates.find(v=>typeof v==='string'&&v.trim())||'');
+          const resolvedDecimals=Number(tx.decimals??tx.tokenDecimals??meta.decimals??meta.tokenDecimals??(nft&&nft.decimals));
+          tx.__resolvedDecimals=Number.isFinite(resolvedDecimals)&&resolvedDecimals>=0&&resolvedDecimals<=30?resolvedDecimals:8;
+          if(meta.kind==='nft'||tx.nftId!=null||tx.tokenId!=null||nft&&(!meta.symbol&&nft.image))tx.__assetKind='nft';
+          else if(meta.kind==='meme'||meta.symbol||meta.name)tx.__assetKind='token';
+        }catch(_){}
       }
       const isZeroAddress = v => /^0x0{40}$/i.test(String(v||'')) || /^fox0{20,}$/i.test(String(v||''));
       const classifiedHistory = uniqueHistory.filter(tx=>{
@@ -7369,6 +7401,7 @@ document.addEventListener('click', function (event) {
       classifiedHistory.forEach(tx=>{ delete tx.__sourceRank; delete tx.__local; });
       window.__foxTxItems = classifiedHistory;
       const escHistory = v => String(v ?? '—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+      const validAssetLabel = v => { const x=String(v??'').trim(); return x && !/^meme_[a-z0-9_-]+$/i.test(x) && !/^0x[0-9a-f]{40}$/i.test(x) && !/^fox[a-z0-9]{20,}$/i.test(x) ? x : ''; };
       const fmtTime = tx => {
         let raw = tx.timestamp ?? tx.ts ?? tx.createdAt ?? tx.time ?? tx.date;
         if (typeof raw === 'string' && !/^\d+(\.\d+)?$/.test(raw)) { const parsed=Date.parse(raw); raw=Number.isNaN(parsed)?null:parsed; }
@@ -7384,7 +7417,7 @@ document.addEventListener('click', function (event) {
         const hash=tx.hash||tx.txHash||tx.transactionHash||tx.blockHash||'—';
         const isNative=tx.asset==='native'||tx.token==='FOX'||tx.symbol==='FOX'||tx.tokenSymbol==='FOX'||tx.assetType==='native'||tx.kind==='native'||tx.tokenName==='Fox'||tx.assetName==='Fox';
         const isNft=tx.__assetKind==='nft'||tx.nftId!=null||tx.versionId!=null||tx.tokenId!=null||tx.type==='nft';
-        const matchedMeme=Object.values((view&&view.memes)||{}).find(m=>String(m.tokenId||m.contract||'')===String(tx.tokenId||tx.contractAddress||tx.contract||tx.token||'')); const matchedNft=(view&&view.nfts||[]).find(n=>String(n.nftId||n.tokenId||n.id||'')===String(tx.nftId||tx.tokenId||tx.id||'')); const assetName=tx.__resolvedAssetName||tx.assetName||tx.tokenName||tx.nftName||tx.name||tx.collectionName||tx.collection||tx.coinName||(matchedNft&&(matchedNft.name||matchedNft.collection))||(matchedMeme&&(matchedMeme.name||matchedMeme.symbol))||(isNative?'Fox (Foxchain)':(isNft?'NFT':(currentLang==='en'?'Foxchain Token':'توکن Foxchain')));
+        const matchedMeme=Object.values((view&&view.memes)||{}).find(m=>String(m.tokenId||m.contract||'')===String(tx.tokenId||tx.contractAddress||tx.contract||tx.token||'')); const matchedNft=(view&&view.nfts||[]).find(n=>String(n.nftId||n.tokenId||n.id||'')===String(tx.nftId||tx.tokenId||tx.id||'')); const assetName=[tx.__resolvedAssetName,tx.assetName,tx.tokenName,tx.nftName,tx.name,tx.collectionName,tx.collection,tx.coinName,matchedNft&&(matchedNft.name||matchedNft.collection),matchedMeme&&(matchedMeme.name||matchedMeme.symbol)].map(validAssetLabel).find(Boolean)||(isNative?'Fox (Foxchain)':(isNft?'NFT':(currentLang==='en'?'Foxchain Token':'توکن Foxchain')));
         const amount=formatFoxchainHistoryAmount(tx,isNative,matchedMeme,isNft);
         const logo=tx.__resolvedImage||tx.imageUrl||tx.image||tx.tokenImage||tx.logo||(matchedNft&&(matchedNft.imageUrl||matchedNft.image))||(matchedMeme&&matchedMeme.imageUrl)||(isNative?FOX_LOGO:'');
         return `<div class="tx-item foxchain-history-item ${incoming?'incoming':'outgoing'}" role="button" tabindex="0" onclick="openFoxHistoryDetail(${i})" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openFoxHistoryDetail(${i})}">
@@ -7408,12 +7441,13 @@ document.addEventListener('click', function (event) {
         const hash=tx.hash||tx.txHash||tx.transactionHash||tx.blockHash||'—';
         const isNative=tx.asset==='native'||tx.token==='FOX'||tx.symbol==='FOX'||tx.tokenSymbol==='FOX'||tx.assetType==='native'||tx.kind==='native'||tx.tokenName==='Fox'||tx.assetName==='Fox';
         const isNft=tx.__assetKind==='nft'||tx.nftId!=null||tx.versionId!=null||tx.tokenId!=null||tx.type==='nft';
-        const matchedMeme=Object.values((Foxchain.view&&Foxchain.view.memes)||{}).find(m=>String(m.tokenId||m.contract||'')===String(tx.tokenId||tx.contractAddress||tx.contract||tx.token||'')); const matchedNft=(Foxchain.view&&Foxchain.view.nfts||[]).find(n=>String(n.nftId||n.tokenId||n.id||'')===String(tx.nftId||tx.tokenId||tx.id||'')); const asset=tx.__resolvedAssetName||tx.assetName||tx.tokenName||tx.nftName||tx.name||tx.collectionName||tx.collection||tx.coinName||(matchedNft&&(matchedNft.name||matchedNft.collection))||(matchedMeme&&(matchedMeme.name||matchedMeme.symbol))||(isNative?'Fox (Foxchain)':(isNft?'NFT':(currentLang==='en'?'Foxchain Token':'توکن Foxchain')));
+        const matchedMeme=Object.values((Foxchain.view&&Foxchain.view.memes)||{}).find(m=>String(m.tokenId||m.contract||'')===String(tx.tokenId||tx.contractAddress||tx.contract||tx.token||'')); const matchedNft=(Foxchain.view&&Foxchain.view.nfts||[]).find(n=>String(n.nftId||n.tokenId||n.id||'')===String(tx.nftId||tx.tokenId||tx.id||'')); const asset=[tx.__resolvedAssetName,tx.assetName,tx.tokenName,tx.nftName,tx.name,tx.collectionName,tx.collection,tx.coinName,matchedNft&&(matchedNft.name||matchedNft.collection),matchedMeme&&(matchedMeme.name||matchedMeme.symbol)].map(validAssetLabel).find(Boolean)||(isNative?'Fox (Foxchain)':(isNft?'NFT':(currentLang==='en'?'Foxchain Token':'توکن Foxchain')));
         const amount=formatFoxchainHistoryAmount(tx,isNative,matchedMeme,isNft);
         const raw=tx.timestamp??tx.ts??tx.createdAt??tx.time??tx.date;
         let date=raw; if(typeof raw==='number'||/^\d+(\.\d+)?$/.test(String(raw??''))){let n=Number(raw);if(n<1e12)n*=1000;date=n?new Date(n).toLocaleString(currentLang==='en'?'en-US':'fa-IR'):'—';}
         const body=document.getElementById('txDetailContent'),modal=document.getElementById('txDetailModal'); if(!body||!modal)return;
-        body.innerHTML=`<div style="display:flex;align-items:center;gap:12px;margin-bottom:16px"><img src="${esc(tx.__resolvedImage||tx.imageUrl||tx.image||tx.tokenImage||tx.logo||'')}" onerror="this.style.display='none'" style="width:58px;height:58px;object-fit:cover;border-radius:16px;background:#111"><div class="detail-nft-name">${esc(asset)}</div></div><div class="detail-row"><span class="detail-label">${currentLang==='en'?'Date':'زمان انجام'}</span><span class="detail-value">${esc(date)}</span></div><div class="detail-row"><span class="detail-label">${currentLang==='en'?'Transaction hash':'هش تراکنش'}</span><span class="detail-value" dir="ltr" style="word-break:break-all">${esc(hash)}</span></div><div class="detail-row"><span class="detail-label">${currentLang==='en'?'Amount':'مقدار'}</span><span class="detail-value" dir="ltr">${esc(amount)}</span></div><div class="detail-row"><span class="detail-label">${currentLang==='en'?'Status':'وضعیت'}</span><span class="detail-value" style="color:${incoming?'var(--accent-success)':'var(--accent-primary)'}">${isMint?(currentLang==='en'?'Minted':'مینت‌شده'):(incoming?(currentLang==='en'?'Received':'دریافت'):(currentLang==='en'?'Sent':'ارسال'))}</span></div>${from?`<div class="detail-row"><span class="detail-label">${currentLang==='en'?'Sender':'فرستنده'}</span><span class="detail-value" dir="ltr" style="word-break:break-all">${esc(from)}</span></div>`:''}${to?`<div class="detail-row"><span class="detail-label">${currentLang==='en'?'Recipient':'گیرنده'}</span><span class="detail-value" dir="ltr" style="word-break:break-all">${esc(to)}</span></div>`:''}`;
+        const detailImage=tx.__resolvedImage||tx.imageUrl||tx.image||tx.tokenImage||tx.logo||(matchedNft&&(matchedNft.imageUrl||matchedNft.image))||(matchedMeme&&matchedMeme.imageUrl)||(isNative?FOX_LOGO:'');
+        body.innerHTML=`<div style="display:flex;align-items:center;gap:12px;margin-bottom:16px"><img src="${esc(detailImage)}" onerror="this.style.display='none'" style="width:58px;height:58px;object-fit:cover;border-radius:16px;background:#111"><div class="detail-nft-name">${esc(asset)}</div></div><div class="detail-row"><span class="detail-label">${currentLang==='en'?'Date':'زمان انجام'}</span><span class="detail-value">${esc(date)}</span></div><div class="detail-row"><span class="detail-label">${currentLang==='en'?'Transaction hash':'هش تراکنش'}</span><span class="detail-value" dir="ltr" style="word-break:break-all">${esc(hash)}</span></div><div class="detail-row"><span class="detail-label">${currentLang==='en'?'Amount':'مقدار'}</span><span class="detail-value" dir="ltr">${esc(amount)}</span></div><div class="detail-row"><span class="detail-label">${currentLang==='en'?'Status':'وضعیت'}</span><span class="detail-value" style="color:${incoming?'var(--accent-success)':'var(--accent-primary)'}">${isMint?(currentLang==='en'?'Minted':'مینت‌شده'):(incoming?(currentLang==='en'?'Received':'دریافت'):(currentLang==='en'?'Sent':'ارسال'))}</span></div>${from?`<div class="detail-row"><span class="detail-label">${currentLang==='en'?'Sender':'فرستنده'}</span><span class="detail-value" dir="ltr" style="word-break:break-all">${esc(from)}</span></div>`:''}${to?`<div class="detail-row"><span class="detail-label">${currentLang==='en'?'Recipient':'گیرنده'}</span><span class="detail-value" dir="ltr" style="word-break:break-all">${esc(to)}</span></div>`:''}`;
         modal.classList.remove('closed');
       };
       const mint = document.getElementById('foxMintPanel');
