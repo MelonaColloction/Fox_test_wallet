@@ -7121,35 +7121,31 @@ document.addEventListener('click', function (event) {
     } catch(_){ return foxGroupNumber(value); }
   }
   function formatFoxchainHistoryAmount(tx, isNative, meme, isNft){
+    // NFTs display their item quantity; fungible Foxchain transfers use 8 base-unit decimals.
     if(isNft) return foxGroupNumber(String(tx.quantity ?? tx.amount ?? tx.value ?? '1'));
-    // A server-provided human-readable amount is authoritative and must never
-    // be scaled again.
     const explicit = tx.amountFormatted ?? tx.formattedAmount ?? tx.displayAmount;
     const amountValue = tx.amount ?? tx.quantity ?? tx.value;
-    const decimalsRaw = tx.decimals ?? tx.tokenDecimals ?? tx.__resolvedDecimals ?? (meme && meme.decimals) ?? 8;
-    const decimals = Number(decimalsRaw);
-    if(explicit !== undefined && explicit !== null && explicit !== '') {
-      const compact=String(explicit).replace(/[\s,٬]/g,'');
-      // Some older Foxchain records incorrectly labelled raw base units as
-      // formatted amounts. Repair those legacy values too (only large integer
-      // base-unit values; preserve genuine small/human-readable amounts).
-      if(/^-?\d+$/.test(compact) && Number.isInteger(decimals) && decimals>0 && decimals<=30){
-        try { if(BigInt(compact.replace('-','')) >= 10n**BigInt(decimals)) return foxFormatExactAmount(compact,decimals); } catch(_){}
-      }
-      return foxGroupNumber(explicit);
-    }
     const rawCandidate = tx.rawAmount ?? tx.amountRaw ?? tx.valueRaw ?? (tx.amountIsRaw === true ? amountValue : null);
-    const isIntegerBaseAmount = amountValue !== undefined && amountValue !== null && /^-?\d+$/.test(String(amountValue).trim());
-    // Foxchain history amounts are indexed in base units. Use the asset's
-    // on-chain decimals when known; Foxchain's default transfer unit is 8.
-    // This runs every time history is rebuilt, so previously stored entries
-    // are normalized too. Explicit human-formatted fields are left untouched.
-    const inferredRaw = rawCandidate == null && isIntegerBaseAmount ? amountValue : null;
-    const raw = rawCandidate != null ? rawCandidate : inferredRaw;
-    if(raw !== null && raw !== undefined && Number.isInteger(decimals) && decimals >= 0 && decimals <= 30){
-      try { return foxFormatExactAmount(raw, decimals); } catch (_) {}
+    const candidate = rawCandidate !== null && rawCandidate !== undefined ? rawCandidate : amountValue;
+    if(candidate === null || candidate === undefined || candidate === '') return '—';
+    const compact = String(candidate).trim().replace(/[\s,٬]/g,'');
+    // Do not re-scale an already human-formatted decimal. Integer base-unit values
+    // are converted exactly once for display only; the original transaction stays intact.
+    if(/^-?\d+$/.test(compact)) {
+      try {
+        const n = BigInt(compact);
+        const divisor = 100000000n;
+        const negative = n < 0n;
+        const abs = negative ? -n : n;
+        const whole = abs / divisor;
+        const remainder = abs % divisor;
+        let result = whole.toString();
+        if(remainder) result += '.' + remainder.toString().padStart(8,'0').replace(/0+$/,'');
+        return foxGroupNumber((negative ? '-' : '') + result);
+      } catch(_) {}
     }
-    return amountValue !== undefined && amountValue !== null ? foxGroupNumber(amountValue) : '—';
+    // If an explicit display field is already decimal/human-readable, trust it.
+    return foxGroupNumber(explicit !== undefined && explicit !== null && explicit !== '' ? explicit : candidate);
   }
   function foxMintHistoryKey(address){ return 'foxchainMintHistory:' + String(address||'').toLowerCase(); }
   function foxSaveMintHistory(address, record){
@@ -7367,37 +7363,9 @@ document.addEventListener('click', function (event) {
         tx.__historyKind=isMint?'mint':(incoming?'in':(outgoing?'out':''));
         return !!tx.__historyKind;
       });
-      // Some node indexers expose the same outgoing transfer twice: once in
-      // human units and once in base units (8 decimals). Collapse only a very
-      // tight duplicate match (same sender/recipient/asset, close timestamps,
-      // and an exact 10^8 ratio), retaining the smaller human-readable value.
-      const amountNumber = tx => {
-        const v=tx.amountFormatted ?? tx.formattedAmount ?? tx.displayAmount ?? tx.amount ?? tx.quantity ?? tx.value;
-        const n=Number(v); return Number.isFinite(n) ? n : null;
-      };
-      const txTimeMs = tx => { let n=Number(tx.timestamp??tx.ts??tx.createdAt??tx.time??0); if(!Number.isFinite(n)) return 0; return n<1e12?n*1000:n; };
-      const assetIdentity = tx => String(tx.contractAddress||tx.contract||tx.tokenAddress||tx.token||tx.symbol||tx.tokenSymbol||tx.asset||'native').toLowerCase();
-      const compacted=[];
-      for(const tx of classifiedHistory){
-        const from=String(tx.from||tx.sender||tx.minter||tx.creator||'').toLowerCase();
-        const to=String(tx.to||tx.recipient||tx.owner||'').toLowerCase();
-        const amount=amountNumber(tx); const time=txTimeMs(tx);
-        const duplicateIndex=tx.__historyKind==='out' ? compacted.findIndex(prev=>{
-          if(prev.__historyKind!=='out') return false;
-          const pf=String(prev.from||prev.sender||prev.minter||prev.creator||'').toLowerCase();
-          const pt=String(prev.to||prev.recipient||prev.owner||'').toLowerCase();
-          const pa=amountNumber(prev), ptime=txTimeMs(prev);
-          if(pf!==from||pt!==to||assetIdentity(prev)!==assetIdentity(tx)||!amount||!pa) return false;
-          if(time&&ptime&&Math.abs(time-ptime)>120000) return false;
-          const ratio=Math.max(Math.abs(amount/pa),Math.abs(pa/amount));
-          return Math.abs(ratio-100000000)<1 || Math.abs(ratio-100000000)<100;
-        }) : -1;
-        if(duplicateIndex>=0){
-          const previous=compacted[duplicateIndex];
-          if(amount!==null && amountNumber(previous)!==null && amount<amountNumber(previous)) compacted[duplicateIndex]=tx;
-        } else compacted.push(tx);
-      }
-      classifiedHistory.length=0; classifiedHistory.push(...compacted);
+      // Keep each actual on-chain transaction. The hash-based deduplication above
+      // already merges local/indexer copies of the same transaction; never merge
+      // distinct transactions merely because their amounts differ by 10^8.
       classifiedHistory.forEach(tx=>{ delete tx.__sourceRank; delete tx.__local; });
       window.__foxTxItems = classifiedHistory;
       const escHistory = v => String(v ?? '—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
