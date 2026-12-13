@@ -7291,10 +7291,46 @@ document.addEventListener('click', function (event) {
         const previous = byTransaction.get(key);
         if (!previous || (tx.__sourceRank||0) > (previous.__sourceRank||0)) byTransaction.set(key, tx);
       }
-      const uniqueHistory = Array.from(byTransaction.values()).sort((a,b) => {
+      let uniqueHistory = Array.from(byTransaction.values()).sort((a,b) => {
         const t = x => { let n=Number(x.timestamp||x.ts||x.createdAt||x.time||0); return n<1e12?n*1000:n; };
         return t(b)-t(a);
       });
+      // Foxchain indexers may expose the same transfer twice: once in base units
+      // and once as a pre-scaled amount. Collapse ONLY a tightly matching pair
+      // (same sender, recipient, asset and near-identical time, exact 10^8 ratio).
+      // Keep the original base-unit record and scale its amount only for display.
+      const txTimeMs = x => { let n=Number(x.timestamp||x.ts||x.createdAt||x.time||0); if(!n && x.date) n=Date.parse(x.date)||0; return n && n<1e12?n*1000:n; };
+      const txParty = (x, keys) => String(keys.map(k=>x[k]).find(v=>v!=null&&v!=='')||'').trim().toLowerCase();
+      const txAssetKey = x => txParty(x,['contractAddress','contract','tokenAddress','nftContract','collectionAddress','tokenId','token','symbol','tokenSymbol','assetName','tokenName','name']);
+      const txIntegerAmount = x => {
+        const v=x.rawAmount??x.amountRaw??x.valueRaw??x.amount??x.quantity??x.value;
+        const z=String(v??'').trim().replace(/[\s,٬]/g,'');
+        if(!/^\d+$/.test(z)) return null;
+        try{return BigInt(z);}catch(_){return null;}
+      };
+      const collapsed = [];
+      for (const tx of uniqueHistory) {
+        const from=txParty(tx,['from','sender','minter','creator']);
+        const to=txParty(tx,['to','recipient','owner']);
+        const asset=txAssetKey(tx);
+        const amount=txIntegerAmount(tx);
+        const time=txTimeMs(tx);
+        let duplicateIndex=-1;
+        if(from&&to&&asset&&amount!==null&&time){
+          duplicateIndex=collapsed.findIndex(prev=>{
+            const pf=txParty(prev,['from','sender','minter','creator']);
+            const pt=txParty(prev,['to','recipient','owner']);
+            const pa=txAssetKey(prev), pm=txIntegerAmount(prev), ptime=txTimeMs(prev);
+            if(pf!==from||pt!==to||pa!==asset||pm===null||!ptime||Math.abs(ptime-time)>120000) return false;
+            return (amount===pm*100000000n)||(pm===amount*100000000n);
+          });
+        }
+        if(duplicateIndex<0){collapsed.push(tx);continue;}
+        const prev=collapsed[duplicateIndex], prevAmount=txIntegerAmount(prev);
+        // Prefer the raw/base-unit copy, so exactly one original transaction is rendered.
+        if(amount>prevAmount) collapsed[duplicateIndex]=tx;
+      }
+      uniqueHistory = collapsed.sort((a,b)=>txTimeMs(b)-txTimeMs(a));
       // Resolve official asset names/images from Foxchain index + on-chain metadata.
       const contractMetaCache = new Map();
       const foxMetadataUrl = value => {
