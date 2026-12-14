@@ -5371,7 +5371,7 @@ async function startSendFoxToken() {
     all[normalizedWalletKey].unshift(pending);localStorage.setItem(pendingKey,JSON.stringify(all));
     foxTransactionDialog({title:'تراکنش در حال انجام',subtitle:'درخواست به شبکه Foxchain ارسال می‌شود.',rows:[['دارایی',assetName],['مقدار',String(amount)],['گیرنده',to]],mode:'pending'}).then(()=>{});progressShown=true;
     const base=(Foxchain.rpc||'').replace(/\/$/,'');
-    async function foxApi(path,body){const r=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});let j={};try{j=await r.json()}catch(_){}if(!r.ok)throw new Error(j.error||r.statusText||'خطای شبکه');return j;}
+    async function foxApi(path,body){return await window.foxchainApi(path,body);}
     let result;
     if(isNative) result=await foxApi('/api/transfer/fox',{from,to,amount:String(amount),privateKey:Foxchain.privateKey});
     else result=await foxApi('/api/meme/transfer',{tokenId:tokenKey,from,to,amount:String(Math.round(amount*1e8)),privateKey:Foxchain.privateKey});
@@ -5537,8 +5537,7 @@ async function startSendFoxNFT() {
     const pending={type:'nft_send',nftId:nft.id,nftName:nft.name||nft.collection||'NFT',imageUrl:nft.image||null,to,from,amount:'1',ts:Date.now(),status:'pending'};
     pushFoxLocalTx(pending);
     const progress=document.createElement('div');progress.id='foxTransactionDialog';progress.className='fox-action-overlay show';progress.innerHTML=`<div class="fox-action-dialog" style="max-width:420px;width:100%;text-align:center;background:#111;border-radius:24px;padding:28px"><div style="font-size:42px">⏳</div><h2>${currentLang==='en'?'Transaction in progress':'تراکنش در حال انجام'}</h2><p style="color:#aaa">${currentLang==='en'?'Waiting for the Foxchain network…':'در انتظار پاسخ شبکه Foxchain…'}</p></div>`;document.body.appendChild(progress);
-    const r=await fetch(base+'/api/nft/transfer',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({nftId:nft.id,from,to,privateKey:Foxchain.privateKey})});
-    let j={};try{j=await r.json()}catch(_){}if(!r.ok)throw new Error(j.error||r.statusText||'ارسال NFT ناموفق بود');
+    const j=await window.foxchainApi('/api/nft/transfer',{nftId:nft.id,from,to,privateKey:Foxchain.privateKey});
     const hash=j.hash||j.txHash||j.transactionHash||j.transaction?.hash||'';
     const all=JSON.parse(localStorage.getItem('foxchainTxLog')||'{}'),key=String(from).toLowerCase();
     const item=(all[String(key).toLowerCase()]||all[key]||[]).find(x=>String(x.nftId)===String(nft.id)&&x.status==='pending');if(item){item.status='confirmed';item.hash=hash;item.confirmedAt=Date.now();localStorage.setItem('foxchainTxLog',JSON.stringify(all));}
@@ -6637,6 +6636,7 @@ document.addEventListener('click', function (event) {
     rpc: localStorage.getItem(FOX_RPC_KEY) || 'https://foxchain-production.up.railway.app',
     wallet: null, // { address, encryptedRecovery, name }
     privateKey: null,
+    publicKey: null,
     recovery: null,
     view: null,
   };
@@ -6660,16 +6660,124 @@ document.addEventListener('click', function (event) {
     return { privateKey, recovery: String(recovery).trim() };
   }
 
+  async function getFoxDeviceProof(){
+    let pair=null;
+    try { pair=await walletsDB.getItem('foxchainDeviceKeyPairV1'); } catch(_) {}
+    if(!pair || !pair.privateKey || !pair.publicKey){
+      pair=await crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']);
+      await walletsDB.setItem('foxchainDeviceKeyPairV1',pair);
+    }
+    const raw=await crypto.subtle.exportKey('raw',pair.publicKey);
+    const pub=Array.from(new Uint8Array(raw)).map(b=>b.toString(16).padStart(2,'0')).join('');
+    const idBuf=await crypto.subtle.digest('SHA-256',new Uint8Array(raw));
+    const deviceId=Array.from(new Uint8Array(idBuf)).map(b=>b.toString(16).padStart(2,'0')).join('');
+    const deviceTs=Date.now();
+    const deviceNonce=Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b=>b.toString(16).padStart(2,'0')).join('');
+    const msg='foxchain-1|device-claim|'+deviceId+'|'+deviceTs+'|'+deviceNonce;
+    const sig=await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},pair.privateKey,new TextEncoder().encode(msg));
+    const deviceSignature=Array.from(new Uint8Array(sig)).map(b=>b.toString(16).padStart(2,'0')).join('');
+    return {deviceId,devicePublicKey:pub,deviceTs,deviceNonce,deviceSignature};
+  }
+
+  function hexBytes(hex){
+    const out=new Uint8Array(hex.length/2);
+    for(let i=0;i<out.length;i++) out[i]=parseInt(hex.slice(i*2,i*2+2),16);
+    return out;
+  }
+  function concatBytes(a,b){const out=new Uint8Array(a.length+b.length);out.set(a);out.set(b,a.length);return out;}
+  async function foxEd25519Signature(privateKey,message){
+    const seed=hexBytes(String(privateKey).trim());
+    if(seed.length!==32) throw new Error('کلید کیف پول نامعتبر است');
+    const prefix=hexBytes('302e020100300506032b657004220420');
+    const pkcs8=concatBytes(prefix,seed);
+    const key=await crypto.subtle.importKey('pkcs8',pkcs8,{name:'Ed25519'},false,['sign']);
+    const sig=await crypto.subtle.sign({name:'Ed25519'},key,new TextEncoder().encode('foxchain-1|'+message));
+    return Array.from(new Uint8Array(sig)).map(b=>b.toString(16).padStart(2,'0')).join('');
+  }
+
+  function foxMessage(kind, fields, extra={}){
+    const parts=['foxchain-1',kind,...fields.map(x=>String(x??''))];
+    if(extra.nonce!=null) parts.push('n:'+extra.nonce);
+    if(extra.ts!=null) parts.push('t:'+extra.ts);
+    return parts.join('|');
+  }
+
+  async function signFoxRequest(path, body){
+    if(!body) return body;
+    const b={...body};
+    if(path==='/api/batch/transfer' && Array.isArray(b.transfers)){
+      const signed=[];
+      for(const original of b.transfers){
+        const t={...original}; const pk=t.privateKey||b.privateKey;
+        if(!pk){signed.push(t);continue;}
+        t.ts=t.ts||Date.now();
+        if(t.nonce==null)t.nonce=t.ts;
+        let kind,fields;
+        if(t.kind==='meme'){kind='meme_transfer';fields=[t.tokenId,t.from,t.to,String(t.amount)];}
+        else if(t.kind==='nft'){kind='nft_transfer';fields=[t.nftId,t.from,t.to];}
+        else {kind='fox_transfer';const amount=String(t.amount??'').replace(/,/g,'');const [whole,frac='']=amount.split('.');const units=BigInt(whole||'0')*100000000n+BigInt((frac+'00000000').slice(0,8)||'0');fields=[t.from,t.to,units.toString()];}
+        t.signature=await foxEd25519Signature(pk,foxMessage(kind,fields,{ts:t.ts,nonce:t.nonce}));
+        t.publicKey=Foxchain.publicKey; delete t.privateKey; signed.push(t);
+      }
+      b.transfers=signed; delete b.privateKey; return b;
+    }
+    if(!b.privateKey) return b;
+    let kind=null, fields=[], extra={};
+    if(path==='/api/transfer/fox'){
+      b.ts=Date.now(); b.nonce=b.ts;
+      const amount=String(b.amount??'').replace(/,/g,'');
+      const [whole,frac='']=amount.split('.');
+      const units=BigInt(whole||'0')*100000000n+BigInt((frac+'00000000').slice(0,8)||'0');
+      kind='fox_transfer'; fields=[b.from,b.to,units.toString()]; extra={nonce:b.nonce,ts:b.ts};
+    } else if(path==='/api/meme/transfer'){
+      b.ts=Date.now(); b.nonce=b.ts; kind='meme_transfer'; fields=[b.tokenId,b.from,b.to,String(b.amount)]; extra={nonce:b.nonce,ts:b.ts};
+    } else if(path==='/api/nft/transfer'){
+      b.ts=Date.now(); b.nonce=b.ts; kind='nft_transfer'; fields=[b.nftId,b.from,b.to]; extra={nonce:b.nonce,ts:b.ts};
+    } else if(path==='/api/meme/mint'){
+      kind='meme_mint'; fields=[b.creator,b.name,b.symbol,String(b.supply)];
+    } else if(path==='/api/nft/mint'){
+      kind='nft_mint'; fields=[b.minter,b.name||'',b.imageUrl||'',String(b.quantity||1)];
+    } else if(path==='/api/meme/airdrop'){
+      kind='airdrop'; fields=[b.tokenId,b.creator,b.to,String(b.amount)];
+    } else if(path==='/api/meme/list-market'){
+      kind='meme_list'; fields=[b.tokenId,b.creator];
+    } else if(path==='/api/meme/edit'){
+      b.ts=b.ts||Date.now(); kind='meme_edit'; fields=[b.tokenId,b.name||'',b.imageUrl||'']; extra={ts:b.ts};
+    } else if(path==='/api/nft/edit'){
+      b.ts=b.ts||Date.now(); kind='nft_edit'; fields=[b.nftId,b.name||'',b.imageUrl||'']; extra={ts:b.ts};
+    }
+    if(kind){
+      const msg=foxMessage(kind,fields,extra);
+      b.signature=await foxEd25519Signature(b.privateKey,msg);
+      b.publicKey=Foxchain.publicKey;
+      delete b.privateKey;
+    }
+    return b;
+  }
+
   async function api(path, body){
     const base = (Foxchain.rpc || '').replace(/\/$/,'');
     if(!base) throw new Error('آدرس نود Foxchain تنظیم نشده (Settings / localStorage foxchainRpcUrl)');
-    const opts = body !== undefined ? { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)} : {};
+    let payload = body;
+    if(body !== undefined){
+      payload = {...body};
+      if(path==='/api/wallet/create' || path==='/api/wallet/unlock' || path==='/api/owner/login') Object.assign(payload,await getFoxDeviceProof());
+      payload = await signFoxRequest(path,payload);
+    }
+    const opts = payload !== undefined ? { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)} : {};
     const r = await fetch(base + path, opts);
     const text = await r.text();
     let j; try { j = JSON.parse(text); } catch { throw new Error('نود Foxchain پاسخ JSON نداد'); }
     if(!r.ok) throw new Error(j.error || r.statusText);
+    if(path==='/api/derive' && body){
+      if(body.recovery){ const local=await keyFromRecovery(body.recovery); j.privateKey=local.privateKey; }
+      else if(body.seal){ j.privateKey=await sha256Str('Foxchain|owner|v1|' + String(body.seal).trim()); }
+      if(j.publicKey) Foxchain.publicKey=j.publicKey;
+    }
     return j;
   }
+
+  window.foxchainApi = api;
 
   async function loadFoxWalletRecord(){
     try {
@@ -6763,6 +6871,8 @@ document.addEventListener('click', function (event) {
       const pass = (typeof verifyIdentityForNewWallet==='function') ? await verifyIdentityForNewWallet() : null;
       if(!pass) throw new Error(currentLang==='en'?'Password verification failed':'رمز تأیید نشد');
       const name = (document.getElementById('addFoxOwnerName')?.value||(currentLang==='en'?'Fox Owner':'مالک Fox')).trim();
+      // Claim this device for the owner wallet before activation.
+      await api('/api/wallet/unlock', { seal });
       // derive owner key from seal (same as node)
       const d = await api('/api/derive', { seal });
       // Verify this address is chain owner
@@ -6774,6 +6884,7 @@ document.addEventListener('click', function (event) {
       const encryptedRecovery = await encryptSecure('SEAL:'+seal, pass);
       await saveFoxWalletRecord({ address: d.address, encryptedRecovery, name, isOwnerSeal: true, createdAt: Date.now() });
       Foxchain.privateKey = d.privateKey;
+      Foxchain.publicKey = d.publicKey || Foxchain.publicKey;
       Foxchain.wallet = { address: d.address, encryptedRecovery, name, isOwnerSeal: true };
       Foxchain.mode = 'foxchain';
       localStorage.setItem('foxchainMode','foxchain');
@@ -6814,6 +6925,7 @@ document.addEventListener('click', function (event) {
       const encryptedRecovery = await encryptSecure(recovery, pass);
       await saveFoxWalletRecord({ address: d.address, encryptedRecovery, name, createdAt: Date.now() });
       Foxchain.privateKey = d.privateKey;
+      Foxchain.publicKey = d.publicKey || Foxchain.publicKey;
       Foxchain.recovery = recovery;
       Foxchain.wallet = { address: d.address, encryptedRecovery, name };
       Foxchain.mode = 'foxchain';
@@ -6841,6 +6953,7 @@ document.addEventListener('click', function (event) {
       const encryptedRecovery = await encryptSecure(recovery, pass);
       await saveFoxWalletRecord({ address: d.address, encryptedRecovery, name, createdAt: Date.now() });
       Foxchain.privateKey = d.privateKey;
+      Foxchain.publicKey = d.publicKey || Foxchain.publicKey;
       Foxchain.recovery = recovery;
       Foxchain.wallet = { address: d.address, encryptedRecovery, name };
       Foxchain.mode = 'foxchain';
@@ -6925,6 +7038,7 @@ document.addEventListener('click', function (event) {
       if(Foxchain.rpc){
         const d = await api('/api/derive', { recovery });
         Foxchain.privateKey = d.privateKey;
+      Foxchain.publicKey = d.publicKey || Foxchain.publicKey;
         address = d.address;
         await saveFoxWalletRecord({ address, encryptedRecovery, name, createdAt: Date.now() });
       }
@@ -6960,6 +7074,7 @@ document.addEventListener('click', function (event) {
       const encryptedRecovery = await encryptSecure(recovery, pass);
       await saveFoxWalletRecord({ address: d.address, encryptedRecovery, name, createdAt: Date.now() });
       Foxchain.privateKey = d.privateKey;
+      Foxchain.publicKey = d.publicKey || Foxchain.publicKey;
       Foxchain.recovery = recovery;
       if(typeof state!=='undefined'){ state.currentPassword = pass; state.unlocked = true; }
       Foxchain.mode = 'foxchain';
@@ -6986,8 +7101,10 @@ document.addEventListener('click', function (event) {
       let d;
       if(String(recoveryRaw).startsWith('SEAL:')){
         const seal = String(recoveryRaw).slice(5);
+        if(Foxchain.rpc) await api('/api/wallet/unlock', { seal });
         d = await api('/api/derive', { seal });
         Foxchain.privateKey = d.privateKey;
+      Foxchain.publicKey = d.publicKey || Foxchain.publicKey;
         const stored = { address: d.address, encryptedRecovery: rec.encryptedRecovery, name: rec.name || 'مالک Fox', isOwnerSeal: true, createdAt: rec.createdAt || Date.now() };
         Foxchain.wallet = stored;
         Foxchain._sessionRecovery = null;
@@ -6997,8 +7114,10 @@ document.addEventListener('click', function (event) {
       const recovery = recoveryRaw;
       if(!recovery || String(recovery).length !== 80) throw new Error('دادهٔ بازیابی نامعتبر');
       if(Foxchain.rpc){
+        await api('/api/wallet/unlock', { recovery });
         d = await api('/api/derive', { recovery });
         Foxchain.privateKey = d.privateKey;
+        Foxchain.publicKey = d.publicKey || Foxchain.publicKey;
         // روی دیسک فقط encryptedRecovery می‌ماند — recovery خام ذخیره نمی‌شود
         const stored = { address: d.address, encryptedRecovery: rec.encryptedRecovery, name: rec.name || 'Fox', createdAt: rec.createdAt || Date.now() };
         Foxchain.wallet = stored;
@@ -7023,6 +7142,7 @@ document.addEventListener('click', function (event) {
 
   window.lockFoxchainSession = function(){
     Foxchain.privateKey = null;
+    Foxchain.publicKey = null;
     Foxchain._sessionRecovery = null;
     Foxchain.recovery = null;
     Foxchain._nftSyncedForAddress = null;
