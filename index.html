@@ -6813,6 +6813,8 @@ document.addEventListener('click', function (event) {
     if(!r.ok) throw new Error(j.error || r.statusText);
     return j;
   }
+  // Expose the existing Foxchain API helper to the separate owner-access script.
+  window.foxchainApi = api;
 
   async function loadFoxWalletRecord(){
     try {
@@ -7945,8 +7947,8 @@ window.addEventListener('beforeunload', function () {
         if(seal.length<8) throw new Error(currentLang==='en'?'Enter a valid Genesis owner seal':'مهر مالک معتبر را وارد کنید.');
         if(pass.length<6) throw new Error(currentLang==='en'?'Password must be at least 6 characters':'رمز مالک باید حداقل ۶ کاراکتر باشد.');
         if(pass!==pass2) throw new Error(currentLang==='en'?'Passwords do not match':'رمزها یکسان نیستند.');
-        const derived=await api('/api/derive',{seal});
-        const info=await api('/api/info');
+        const derived=await window.foxchainApi('/api/derive',{seal});
+        const info=await window.foxchainApi('/api/info');
         if(!info.owner || !derived.address || derived.address!==info.owner) throw new Error(currentLang==='en'?'This seal is not the owner seal for this network':'این مهر متعلق به مالک این شبکه نیست.');
         const encrypted=await encryptSecure('SEAL:'+seal,pass);
         await settingsDB.setItem(OWNER_AUTH_KEY,{address:derived.address,encryptedRecovery:encrypted,createdAt:Date.now(),version:1});
@@ -7960,8 +7962,8 @@ window.addEventListener('beforeunload', function () {
         const raw=await decryptSecure(saved.encryptedRecovery,pass);
         if(!String(raw).startsWith('SEAL:')) throw new Error('داده ورود مالک نامعتبر است.');
         const seal=String(raw).slice(5);
-        const derived=await api('/api/derive',{seal});
-        const info=await api('/api/info');
+        const derived=await window.foxchainApi('/api/derive',{seal});
+        const info=await window.foxchainApi('/api/info');
         if(!info.owner || derived.address!==info.owner || derived.address!==saved.address) throw new Error(currentLang==='en'?'Owner verification failed':'تأیید مالک ناموفق بود.');
         Foxchain.privateKey=derived.privateKey; Foxchain._sessionSeal=seal;
         Foxchain.wallet={address:derived.address,name:'مالک Foxchain',isOwnerSeal:true};
