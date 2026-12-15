@@ -5365,10 +5365,11 @@ function foxTransactionDialog({title='تأیید تراکنش',subtitle='',rows=
     document.body.appendChild(overlay);
     const finish=(v)=>{overlay.remove();resolve(v)};
     if(authEnabled){
-      const approve=async()=>{const pass=overlay.querySelector('#foxTxPassword')?.value||'';const err=overlay.querySelector('#foxTxAuthError');if(!pass){if(err)err.textContent='رمز عبور را وارد کنید';return;}try{const ok=await unlockFoxchainWithPassword(pass);if(!ok)throw new Error('رمز عبور اشتباه است');state.currentPassword=pass;state.unlocked=true;if(bioEnabled)await saveFoxchainBiometricCredentials(pass);finish(true);}catch(e){if(err)err.textContent=e.message||'تأیید هویت انجام نشد';}};
+      const ownerTx=!!(Foxchain.wallet&&Foxchain.wallet.isOwnerSeal);
+      const approve=async()=>{const pass=overlay.querySelector('#foxTxPassword')?.value||'';const err=overlay.querySelector('#foxTxAuthError');if(!pass){if(err)err.textContent='رمز عبور را وارد کنید';return;}try{let ok;if(ownerTx){ok=typeof window.verifyFoxOwnerTransactionPassword==='function'&&await window.verifyFoxOwnerTransactionPassword(pass);}else{ok=await unlockFoxchainWithPassword(pass);}if(!ok)throw new Error('رمز عبور اشتباه است');state.currentPassword=pass;state.unlocked=true;if(bioEnabled&&!ownerTx)await saveFoxchainBiometricCredentials(pass);finish(true);}catch(e){if(err)err.textContent=e.message||'تأیید هویت انجام نشد';}};
       overlay.querySelector('#foxTxApprove').onclick=approve;
       overlay.querySelector('#foxTxCancel').onclick=()=>finish(false);
-      const bio=overlay.querySelector('#foxTxBiometric');if(bio)bio.onclick=async()=>{const err=overlay.querySelector('#foxTxAuthError');try{const verified=await BiometricAuth.verify(t('bioTxPrompt'));if(!verified.success)throw new Error(t('bioFailed'));const creds=await getFoxchainBiometricCredentials();if(!creds?.password)throw new Error('ابتدا یک بار با رمز Foxchain تأیید کنید تا اثر انگشت برای همین والت فعال شود.');const ok=await unlockFoxchainWithPassword(creds.password);if(!ok)throw new Error('رمز ذخیره‌شده با این والت Foxchain مطابقت ندارد؛ با رمز عبور وارد شوید.');state.currentPassword=creds.password;state.unlocked=true;finish(true);}catch(e){if(err)err.textContent=e.message||t('bioFailed');}};
+      const bio=overlay.querySelector('#foxTxBiometric');if(bio)bio.onclick=async()=>{const err=overlay.querySelector('#foxTxAuthError');try{if(ownerTx){const plugin=window.Capacitor?.Plugins?.NativeBiometric;if(!plugin)throw new Error('سرویس اثر انگشت در دسترس نیست.');await plugin.verifyIdentity({reason:'Authorize Foxchain owner transaction',title:'Fox Wallet',subtitle:'Owner transaction',description:'Confirm transaction with fingerprint',maxAttempts:3,useFallback:true});const creds=await plugin.getCredentials({server:'fox.owner.wallet'});if(!creds?.password)throw new Error('اطلاعات اثر انگشت مالک پیدا نشد؛ یک‌بار با رمز مالک وارد شوید.');const ok=await window.verifyFoxOwnerTransactionPassword(creds.password);if(!ok)throw new Error('رمز ذخیره‌شده مالک معتبر نیست.');state.currentPassword=creds.password;state.unlocked=true;finish(true);return;}const verified=await BiometricAuth.verify(t('bioTxPrompt'));if(!verified.success)throw new Error(t('bioFailed'));const creds=await getFoxchainBiometricCredentials();if(!creds?.password)throw new Error('ابتدا یک بار با رمز Foxchain تأیید کنید تا اثر انگشت برای همین والت فعال شود.');const ok=await unlockFoxchainWithPassword(creds.password);if(!ok)throw new Error('رمز ذخیره‌شده با این والت Foxchain مطابقت ندارد؛ با رمز عبور وارد شوید.');state.currentPassword=creds.password;state.unlocked=true;finish(true);}catch(e){if(err)err.textContent=e.message||t('bioFailed');}};
       overlay.querySelector('#foxTxPassword')?.addEventListener('keydown',e=>{if(e.key==='Enter')approve();});
       setTimeout(()=>overlay.querySelector('#foxTxPassword')?.focus(),50);
     }else overlay.querySelector('#foxTxDone').onclick=()=>finish(true);
@@ -7995,6 +7996,31 @@ window.addEventListener('beforeunload', function () {
     } catch(e){ ownerMsg(e.message||String(e)); }
     finally{ if(btn) btn.disabled=false; }
   }
+  // Owner-specific transaction authentication: the owner credential is stored
+  // separately from an ordinary Foxchain wallet record.
+  window.verifyFoxOwnerTransactionPassword = async function(pass){
+    try{
+      const saved=await settingsDB.getItem(OWNER_AUTH_KEY);
+      if(!saved?.encryptedRecovery) return false;
+      const raw=await decryptSecure(saved.encryptedRecovery,pass);
+      if(!String(raw).startsWith('SEAL:')) return false;
+      const seal=String(raw).slice(5);
+      if(!Foxchain.rpc) setFoxchainRpc('https://foxchain-production.up.railway.app');
+      const derived=await window.foxchainApi('/api/derive',{seal});
+      const info=await window.foxchainApi('/api/info');
+      if(!info.owner || derived.address?.toLowerCase()!==String(info.owner).toLowerCase() || derived.address?.toLowerCase()!==String(saved.address).toLowerCase()) return false;
+      Foxchain.privateKey=derived.privateKey;
+      Foxchain._sessionSeal=seal;
+      Foxchain._sessionRecovery=null;
+      Foxchain.wallet={address:derived.address,name:currentLang==='en'?'Foxchain Owner':'مالک Foxchain',isOwnerSeal:true};
+      Foxchain.mode='foxchain'; localStorage.setItem('foxchainMode','foxchain');
+      return true;
+    }catch(e){
+      if(String(e?.name||'').includes('OperationError')) return false;
+      throw e;
+    }
+  };
+
   async function ownerBiometricUnlock(){
     const err=byId('foxOwnerAccessError');
     try{
