@@ -2041,8 +2041,6 @@ body.fox-page-open { overflow: hidden !important; }
                 <br><br>
                 <button class="btn btn-outline btn-full" onclick="showAddImportFoxWallet()" id="addImportFoxBtn">📥 وارد کردن والت Foxchain</button>
                 <br><br>
-                <button class="btn btn-primary btn-full" type="button" onclick="openFoxOwnerAccess()" id="foxOwnerAccessEntryBtn">👑 ورود به بخش مالک Foxchain</button>
-                <br><br>
                 <button class="btn btn-secondary btn-full" onclick="closeAddWalletModal()" id="addCancelBtn">❌ لغو</button>
 
 
@@ -4316,43 +4314,46 @@ function openWalletListModal() { renderWalletListModal(); document.getElementByI
 function closeWalletListModal() { document.getElementById('walletListModal').classList.add('closed'); closeWalletMenu(); }
 
 function escapeHTML(v){return String(v??'').replace(/[&<>\"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]));}
-function renderWalletListModal() {
+async function renderWalletListModal() {
     const container = document.getElementById('walletListContainer');
     if (!container) return;
-    let html = '';
     const foxMode = (typeof Foxchain !== 'undefined' && Foxchain.mode === 'foxchain');
+    let html = '';
 
     // Avalanche wallets
-    state.wallets.forEach((wallet, index) => {
+    (state.wallets || []).forEach((wallet, index) => {
         const isActive = !foxMode && index === state.activeWalletIndex;
         const initial = (wallet.name || 'W').charAt(0).toUpperCase();
         const addr = wallet.address || '';
-        html += `<div class="wallet-item-row ${isActive ? 'active' : ''}"><div class="wallet-avatar" onclick="switchWalletFromList(${index})">${initial}</div><div class="wallet-details" onclick="switchWalletFromList(${index})"><div class="wallet-name">${wallet.name || 'Wallet ' + (index + 1)} <span style="font-size:0.65rem;opacity:.7">AVAX</span></div><div class="wallet-addr-short">${addr.slice(0, 8)}...${addr.slice(-6)}</div></div>${isActive ? `<span class="wallet-active-badge">${t('activeBadge')}</span>` : ''}<button class="wallet-menu-btn" onclick="event.stopPropagation(); openWalletMenu(${index}, this)">⋮</button></div>`;
+        html += `<div class="wallet-item-row ${isActive ? 'active' : ''}"><div class="wallet-avatar" onclick="switchWalletFromList(${index})">${escapeHTML(initial)}</div><div class="wallet-details" onclick="switchWalletFromList(${index})"><div class="wallet-name">${escapeHTML(wallet.name || 'Wallet ' + (index + 1))} <span style="font-size:.65rem;opacity:.7">AVAX</span></div><div class="wallet-addr-short">${escapeHTML(addr.slice(0, 8))}...${escapeHTML(addr.slice(-6))}</div></div>${isActive ? `<span class="wallet-active-badge">${t('activeBadge')}</span>` : ''}<button class="wallet-menu-btn" onclick="event.stopPropagation(); openWalletMenu(${index}, this)">⋮</button></div>`;
     });
 
-    // Foxchain wallet (separate) — shown in same list
-    (async () => {
-      try {
-        if (typeof walletsDB === 'undefined') return;
-        const rec = await walletsDB.getItem('foxchainWallets');
-        const fox = rec ? (Array.isArray(rec) ? rec[0] : rec) : null;
-        if (!fox || !fox.address) {
-          if (!html) container.innerHTML = `<div class="empty-state">${t('noWallets')}</div>`;
-          return;
-        }
-        const isActive = foxMode;
+    // Owner wallet is a first-class wallet-list entry, even before initial setup.
+    let ownerAuth = null;
+    try { ownerAuth = await settingsDB.getItem('foxchainOwnerAuthV1'); } catch (e) {}
+    const ownerAddress = ownerAuth?.address || '';
+    const ownerActive = foxMode && !!(Foxchain.wallet?.isOwnerSeal);
+    html += `<div class="wallet-item-row foxchain-owner-wallet-row ${ownerActive ? 'active' : ''}" role="button" tabindex="0" onclick="openFoxOwnerWallet()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openFoxOwnerWallet();}"><div class="wallet-avatar foxchain-wallet-avatar" style="background:linear-gradient(135deg,#f4b942,#d97706);color:#171717;">👑</div><div class="wallet-details"><div class="wallet-name">${currentLang==='en'?'Foxchain Owner':'مالک Foxchain'} <span style="font-size:.65rem;opacity:.75">OWNER</span></div><div class="wallet-addr-short">${ownerAddress ? escapeHTML(ownerAddress.slice(0,10)+'...'+ownerAddress.slice(-6)) : (currentLang==='en'?'Tap to set up owner wallet':'برای راه‌اندازی لمس کنید')}</div></div>${ownerActive ? `<span class="wallet-active-badge">${t('activeBadge')}</span>` : ''}</div>`;
+
+    // Regular Foxchain wallet remains a separate selectable wallet.
+    try {
+      const rec = await walletsDB.getItem('foxchainWallets');
+      const fox = rec ? (Array.isArray(rec) ? rec[0] : rec) : null;
+      if (fox && fox.address) {
+        const isActive = foxMode && !ownerActive;
         const name = fox.name || 'Foxchain';
         const addr = fox.address;
-        const row = `<div class="wallet-item-row foxchain-wallet-row ${isActive ? 'active' : ''}"><div class="wallet-avatar foxchain-wallet-avatar" onclick="switchToFoxchainWallet()"><img src="https://raw.githubusercontent.com/Manirahbari/image/refs/heads/main/file_000000002f94824689c8ee58d4425073.png" alt="Foxchain" onerror="this.parentElement.textContent='F'"/></div><div class="wallet-details" onclick="switchToFoxchainWallet()"><div class="wallet-name">${escapeHTML(name)}</div><div class="wallet-addr-short">${addr.slice(0, 10)}...${addr.slice(-6)}</div></div>${isActive ? `<span class="wallet-active-badge">${t('activeBadge')}</span>` : ''}<button class="wallet-menu-btn" onclick="event.stopPropagation();openFoxWalletMenu(this)" title="گزینه‌های والت" aria-label="گزینه‌های والت">⋮</button></div>`;
-        container.innerHTML = html + row;
-      } catch (e) {
-        container.innerHTML = html || `<div class="empty-state">${t('noWallets')}</div>`;
+        html += `<div class="wallet-item-row foxchain-wallet-row ${isActive ? 'active' : ''}"><div class="wallet-avatar foxchain-wallet-avatar" onclick="switchToFoxchainWallet()"><img src="https://raw.githubusercontent.com/Manirahbari/image/refs/heads/main/file_000000002f94824689c8ee58d4425073.png" alt="Foxchain" onerror="this.parentElement.textContent='F'"/></div><div class="wallet-details" onclick="switchToFoxchainWallet()"><div class="wallet-name">${escapeHTML(name)}</div><div class="wallet-addr-short">${escapeHTML(addr.slice(0,10)+'...'+addr.slice(-6))}</div></div>${isActive ? `<span class="wallet-active-badge">${t('activeBadge')}</span>` : ''}<button class="wallet-menu-btn" onclick="event.stopPropagation();openFoxWalletMenu(this)" title="${currentLang==='en'?'Wallet options':'گزینه‌های والت'}" aria-label="${currentLang==='en'?'Wallet options':'گزینه‌های والت'}">⋮</button></div>`;
       }
-    })();
-
-    if (html) container.innerHTML = html;
-    else container.innerHTML = `<div class="empty-state">${t('noWallets')}</div>`;
+    } catch (e) {}
+    container.innerHTML = html || `<div class="empty-state">${t('noWallets')}</div>`;
 }
+
+async function openFoxOwnerWallet() {
+    closeWalletListModal();
+    await window.openFoxOwnerAccess();
+}
+window.openFoxOwnerWallet = openFoxOwnerWallet;
 
 async function switchToFoxchainWallet() {
     try {
@@ -7904,6 +7905,7 @@ window.addEventListener('beforeunload', function () {
     </div>
     <div id="foxOwnerLoginFields" class="hidden">
       <div class="input-group"><input id="foxOwnerLoginPass" type="password" autocomplete="current-password" placeholder="رمز مالک"></div>
+      <button class="btn btn-outline btn-full" id="foxOwnerBiometricBtn" type="button" style="display:none;margin-top:7px;">👆 ورود با اثر انگشت</button>
     </div>
     <div id="foxOwnerAccessError" role="alert" style="color:var(--accent-primary);font-size:.78rem;margin:8px 0;min-height:18px;"></div>
     <button class="btn btn-success btn-full" id="foxOwnerAccessSubmit" type="button">تأیید و ورود</button>
@@ -7913,29 +7915,50 @@ window.addEventListener('beforeunload', function () {
 <script>
 (function(){
   const OWNER_AUTH_KEY = 'foxchainOwnerAuthV1';
-  let logoTapCount = 0, logoTapTimer = null, ownerSetupMode = false;
+  const OWNER_BIOMETRIC_SERVER = 'fox.owner.wallet';
+  let ownerSetupMode = false;
   const byId = id => document.getElementById(id);
   function ownerMsg(msg){ const el=byId('foxOwnerAccessError'); if(el) el.textContent=msg||''; }
   function closeOwnerAccess(){ byId('foxOwnerAccessModal')?.classList.add('closed'); ownerMsg(''); }
+  async function saveOwnerBiometric(pass, address){
+    if (!(Settings.getBiometricEnabled() && biometricAvailable && isNative)) return false;
+    try {
+      const plugin=window.Capacitor?.Plugins?.NativeBiometric;
+      if(!plugin) return false;
+      await plugin.setCredentials({username:address,password:pass,server:OWNER_BIOMETRIC_SERVER});
+      return true;
+    } catch(e){ return false; }
+  }
   async function openOwnerAccess(){
     try {
       const saved = await settingsDB.getItem(OWNER_AUTH_KEY);
       ownerSetupMode = !saved;
       byId('foxOwnerSetupFields')?.classList.toggle('hidden',!ownerSetupMode);
       byId('foxOwnerLoginFields')?.classList.toggle('hidden',ownerSetupMode);
-      byId('foxOwnerAccessTitle').textContent = currentLang==='en' ? (ownerSetupMode?'Owner setup':'Owner login') : (ownerSetupMode?'راه‌اندازی دسترسی مالک':'ورود مالک');
-      byId('foxOwnerAccessDesc').textContent = currentLang==='en' ? (ownerSetupMode?'Enter the Genesis owner seal and choose a password for future logins.':'Enter your owner password.') : (ownerSetupMode?'مهر مالک را وارد کنید و یک رمز برای ورودهای بعدی تعیین کنید.':'برای ورود به بخش مالک، رمز اختصاصی را وارد کنید.');
+      byId('foxOwnerAccessTitle').textContent = currentLang==='en' ? (ownerSetupMode?'Owner wallet setup':'Foxchain Owner wallet') : (ownerSetupMode?'راه‌اندازی والت مالک':'کیف پول مالک Foxchain');
+      byId('foxOwnerAccessDesc').textContent = currentLang==='en' ? (ownerSetupMode?'Enter the Genesis owner seal and set a wallet password. This is required only once.':'Unlock the owner wallet with your password or enabled fingerprint.') : (ownerSetupMode?'برای راه‌اندازی اولیه، مهر Genesis و رمز والت را وارد کنید. این مرحله فقط یک‌بار است.':'با رمز والت یا اثر انگشت فعال‌شده، والت مالک را باز کنید.');
       ['foxOwnerSealInput','foxOwnerNewPass','foxOwnerRepeatPass','foxOwnerLoginPass'].forEach(id=>{if(byId(id))byId(id).value='';});
-      byId('foxOwnerAccessSubmit').textContent = currentLang==='en' ? (ownerSetupMode?'Verify seal and set password':'Unlock owner access') : (ownerSetupMode?'تأیید مهر و تعیین رمز':'ورود با رمز مالک');
+      const bioBtn=byId('foxOwnerBiometricBtn');
+      if(bioBtn) bioBtn.style.display=(!ownerSetupMode && Settings.getBiometricEnabled() && biometricAvailable && isNative)?'block':'none';
+      byId('foxOwnerAccessSubmit').textContent = currentLang==='en' ? (ownerSetupMode?'Verify and create owner wallet':'Unlock owner wallet') : (ownerSetupMode?'تأیید مهر و ساخت والت مالک':'باز کردن والت مالک');
       ownerMsg(''); byId('foxOwnerAccessModal').classList.remove('closed');
       setTimeout(()=>byId(ownerSetupMode?'foxOwnerSealInput':'foxOwnerLoginPass')?.focus(),80);
     } catch(e){ showNotification('error','❌',e.message||String(e)); }
   }
   window.openFoxOwnerAccess = async function(){
-    const addModal=byId('addWalletModal');
-    if(addModal) addModal.classList.add('closed');
+    const addModal=byId('addWalletModal'); if(addModal) addModal.classList.add('closed');
     await openOwnerAccess();
   };
+  async function activateOwnerWallet(derived, seal, pass){
+    Foxchain.privateKey=derived.privateKey; Foxchain._sessionSeal=seal;
+    Foxchain.wallet={address:derived.address,name:currentLang==='en'?'Foxchain Owner':'مالک Foxchain',isOwnerSeal:true};
+    Foxchain.mode='foxchain'; localStorage.setItem('foxchainMode','foxchain');
+    state.currentPassword=pass; state.unlocked=true;
+    if(typeof applyChainModeUI==='function') applyChainModeUI();
+    if(typeof refreshFoxchainUI==='function') await refreshFoxchainUI();
+    closeOwnerAccess();
+    showNotification('success','👑',currentLang==='en'?'Owner wallet unlocked':'والت مالک باز شد');
+  }
   async function submitOwnerAccess(){
     const btn=byId('foxOwnerAccessSubmit'); if(btn) btn.disabled=true;
     try {
@@ -7945,39 +7968,48 @@ window.addEventListener('beforeunload', function () {
         const pass=byId('foxOwnerNewPass').value||'';
         const pass2=byId('foxOwnerRepeatPass').value||'';
         if(seal.length<8) throw new Error(currentLang==='en'?'Enter a valid Genesis owner seal':'مهر مالک معتبر را وارد کنید.');
-        if(pass.length<6) throw new Error(currentLang==='en'?'Password must be at least 6 characters':'رمز مالک باید حداقل ۶ کاراکتر باشد.');
+        if(pass.length<8) throw new Error(currentLang==='en'?'Use a password with at least 8 characters':'رمز والت باید حداقل ۸ کاراکتر باشد.');
         if(pass!==pass2) throw new Error(currentLang==='en'?'Passwords do not match':'رمزها یکسان نیستند.');
         const derived=await window.foxchainApi('/api/derive',{seal});
         const info=await window.foxchainApi('/api/info');
-        if(!info.owner || !derived.address || derived.address!==info.owner) throw new Error(currentLang==='en'?'This seal is not the owner seal for this network':'این مهر متعلق به مالک این شبکه نیست.');
+        if(!info.owner || !derived.address || derived.address.toLowerCase()!==String(info.owner).toLowerCase()) throw new Error(currentLang==='en'?'This is not the owner seal for this network':'این مهر متعلق به مالک این شبکه نیست.');
+        // Existing encryptSecure uses PBKDF2-SHA256 (1,000,000 iterations) + AES-256-GCM.
         const encrypted=await encryptSecure('SEAL:'+seal,pass);
-        await settingsDB.setItem(OWNER_AUTH_KEY,{address:derived.address,encryptedRecovery:encrypted,createdAt:Date.now(),version:1});
-        Foxchain.privateKey=derived.privateKey; Foxchain._sessionSeal=seal;
-        Foxchain.wallet={address:derived.address,name:'مالک Foxchain',isOwnerSeal:true};
+        await settingsDB.setItem(OWNER_AUTH_KEY,{address:derived.address,encryptedRecovery:encrypted,createdAt:Date.now(),version:2,crypto:'PBKDF2-SHA256/AES-256-GCM'});
+        await saveOwnerBiometric(pass,derived.address);
+        await activateOwnerWallet(derived,seal,pass);
       } else {
         const pass=byId('foxOwnerLoginPass').value||'';
-        if(!pass) throw new Error(currentLang==='en'?'Enter the owner password':'رمز مالک را وارد کنید.');
+        if(!pass) throw new Error(currentLang==='en'?'Enter the owner wallet password':'رمز والت مالک را وارد کنید.');
         const saved=await settingsDB.getItem(OWNER_AUTH_KEY);
-        if(!saved?.encryptedRecovery) throw new Error(currentLang==='en'?'Owner access is not configured':'دسترسی مالک هنوز راه‌اندازی نشده است.');
+        if(!saved?.encryptedRecovery) throw new Error(currentLang==='en'?'Owner wallet is not configured':'والت مالک هنوز راه‌اندازی نشده است.');
         const raw=await decryptSecure(saved.encryptedRecovery,pass);
-        if(!String(raw).startsWith('SEAL:')) throw new Error('داده ورود مالک نامعتبر است.');
+        if(!String(raw).startsWith('SEAL:')) throw new Error('داده رمزنگاری‌شده والت مالک نامعتبر است.');
         const seal=String(raw).slice(5);
         const derived=await window.foxchainApi('/api/derive',{seal});
         const info=await window.foxchainApi('/api/info');
-        if(!info.owner || derived.address!==info.owner || derived.address!==saved.address) throw new Error(currentLang==='en'?'Owner verification failed':'تأیید مالک ناموفق بود.');
-        Foxchain.privateKey=derived.privateKey; Foxchain._sessionSeal=seal;
-        Foxchain.wallet={address:derived.address,name:'مالک Foxchain',isOwnerSeal:true};
+        if(!info.owner || derived.address?.toLowerCase()!==String(info.owner).toLowerCase() || derived.address?.toLowerCase()!==String(saved.address).toLowerCase()) throw new Error(currentLang==='en'?'Owner verification failed':'تأیید مالک ناموفق بود.');
+        await saveOwnerBiometric(pass,derived.address);
+        await activateOwnerWallet(derived,seal,pass);
       }
-      Foxchain.mode='foxchain'; localStorage.setItem('foxchainMode','foxchain');
-      if(typeof applyChainModeUI==='function') applyChainModeUI();
-      if(typeof refreshFoxchainUI==='function') await refreshFoxchainUI();
-      closeOwnerAccess();
-      showNotification('success','👑',currentLang==='en'?'Owner access unlocked':'ورود مالک تأیید شد');
     } catch(e){ ownerMsg(e.message||String(e)); }
     finally{ if(btn) btn.disabled=false; }
   }
-  // Owner access is opened from the visible entry in the Add Wallet section.
+  async function ownerBiometricUnlock(){
+    const err=byId('foxOwnerAccessError');
+    try{
+      if(!(Settings.getBiometricEnabled() && biometricAvailable && isNative)) throw new Error(currentLang==='en'?'Fingerprint unlock is not enabled or supported':'ورود با اثر انگشت فعال یا پشتیبانی نمی‌شود.');
+      const plugin=window.Capacitor?.Plugins?.NativeBiometric;
+      if(!plugin) throw new Error('سرویس اثر انگشت در دسترس نیست.');
+      await plugin.verifyIdentity({reason:currentLang==='en'?'Unlock Foxchain Owner wallet':'باز کردن والت مالک Foxchain',title:'Fox Wallet',subtitle:'Owner wallet',description:'Authenticate to unlock your owner wallet',maxAttempts:3,useFallback:true});
+      const creds=await plugin.getCredentials({server:OWNER_BIOMETRIC_SERVER});
+      if(!creds?.password) throw new Error(currentLang==='en'?'No owner biometric credential found. Unlock once with password first.':'اطلاعات اثر انگشت مالک پیدا نشد؛ ابتدا یک‌بار با رمز وارد شوید.');
+      byId('foxOwnerLoginPass').value=creds.password;
+      await submitOwnerAccess();
+    }catch(e){ if(err) err.textContent=e.message||String(e); }
+  }
   byId('foxOwnerAccessSubmit')?.addEventListener('click',submitOwnerAccess);
+  byId('foxOwnerBiometricBtn')?.addEventListener('click',ownerBiometricUnlock);
   byId('foxOwnerAccessCancel')?.addEventListener('click',closeOwnerAccess);
   byId('foxOwnerAccessModal')?.addEventListener('click',e=>{if(e.target===byId('foxOwnerAccessModal'))closeOwnerAccess();});
   ['foxOwnerRepeatPass','foxOwnerLoginPass'].forEach(id=>byId(id)?.addEventListener('keydown',e=>{if(e.key==='Enter')submitOwnerAccess();}));
