@@ -2041,6 +2041,8 @@ body.fox-page-open { overflow: hidden !important; }
                 <br><br>
                 <button class="btn btn-outline btn-full" onclick="showAddImportFoxWallet()" id="addImportFoxBtn">📥 وارد کردن والت Foxchain</button>
                 <br><br>
+                <button class="btn btn-primary btn-full" type="button" onclick="openFoxOwnerAccess()" id="foxOwnerAccessEntryBtn">👑 ورود به بخش مالک Foxchain</button>
+                <br><br>
                 <button class="btn btn-secondary btn-full" onclick="closeAddWalletModal()" id="addCancelBtn">❌ لغو</button>
 
 
@@ -7927,6 +7929,11 @@ window.addEventListener('beforeunload', function () {
       setTimeout(()=>byId(ownerSetupMode?'foxOwnerSealInput':'foxOwnerLoginPass')?.focus(),80);
     } catch(e){ showNotification('error','❌',e.message||String(e)); }
   }
+  window.openFoxOwnerAccess = async function(){
+    const addModal=byId('addWalletModal');
+    if(addModal) addModal.classList.add('closed');
+    await openOwnerAccess();
+  };
   async function submitOwnerAccess(){
     const btn=byId('foxOwnerAccessSubmit'); if(btn) btn.disabled=true;
     try {
@@ -7967,15 +7974,7 @@ window.addEventListener('beforeunload', function () {
     } catch(e){ ownerMsg(e.message||String(e)); }
     finally{ if(btn) btn.disabled=false; }
   }
-  const logo=document.querySelector('.header .logo');
-  if(logo){
-    logo.style.cursor='pointer';
-    logo.addEventListener('click',()=>{
-      logoTapCount++; if(logoTapTimer) clearTimeout(logoTapTimer);
-      logoTapTimer=setTimeout(()=>{logoTapCount=0;},3000);
-      if(logoTapCount>=10){logoTapCount=0;clearTimeout(logoTapTimer);openOwnerAccess();}
-    });
-  }
+  // Owner access is opened from the visible entry in the Add Wallet section.
   byId('foxOwnerAccessSubmit')?.addEventListener('click',submitOwnerAccess);
   byId('foxOwnerAccessCancel')?.addEventListener('click',closeOwnerAccess);
   byId('foxOwnerAccessModal')?.addEventListener('click',e=>{if(e.target===byId('foxOwnerAccessModal'))closeOwnerAccess();});
