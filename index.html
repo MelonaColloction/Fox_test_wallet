@@ -6702,6 +6702,16 @@ document.addEventListener('click', function (event) {
     const kp = nacl.sign.keyPair.fromSeed(seed);
     return { publicKeyHex: foxBytesToHex(kp.publicKey), secretKey: kp.secretKey, seedHex };
   }
+  // Owner genesis key derivation must exactly match foxchain.mjs:
+  // sha256('Foxchain|ed25519|seed|v1|' + seal)
+  // Keep this separate from normal wallet recovery derivation.
+  async function foxDeriveOwnerEd25519(seal){
+    if(typeof nacl==='undefined') throw new Error('کتابخانه Ed25519 بارگذاری نشد');
+    const seedHex = await sha256Str('Foxchain|ed25519|seed|v1|' + String(seal).trim());
+    const seed = foxHexToBytes(seedHex);
+    const kp = nacl.sign.keyPair.fromSeed(seed);
+    return { publicKeyHex: foxBytesToHex(kp.publicKey), secretKey: kp.secretKey, seedHex };
+  }
   function foxSignEd25519(message){
     if(!Foxchain.ed25519 || !Foxchain.ed25519.secretKey) throw new Error('کلید Ed25519 آماده نیست — والت را دوباره باز کنید');
     const payload = new TextEncoder().encode(FOX_CHAIN_ID + '|' + String(message));
@@ -6726,7 +6736,7 @@ document.addEventListener('click', function (event) {
     if(!ownerAddress || !derived?.isOwner || String(derived.address||'').toLowerCase()!==ownerAddress.toLowerCase()){
       throw new Error('این مهر متعلق به مالک این شبکه نیست.');
     }
-    const ed=await foxDeriveEd25519(seal);
+    const ed=await foxDeriveOwnerEd25519(seal);
     const expected=String(derived.ownerPublicKey||'').trim().toLowerCase();
     if(!expected || ed.publicKeyHex.toLowerCase()!==expected){
       throw new Error('کلید امضای مالک با مهر واردشده مطابقت ندارد.');
