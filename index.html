@@ -6721,6 +6721,8 @@ document.addEventListener('click', function (event) {
     const ownerPrivateKey=await sha256Str('Foxchain|owner|v1|'+String(seal).trim());
     return foxAddressFromMaterial(ownerPrivateKey);
   }
+  // Owner access UI is in a separate script scope; expose the address helper explicitly.
+  window.FoxOwnerAddressFromSeal = foxOwnerAddressFromSeal;
   async function registerFoxOwnerPublicKey(){
     if(!Foxchain.ed25519?.publicKeyHex) throw new Error('کلید مالک در دستگاه آماده نیست');
     const message='owner_key_registration';
@@ -7974,7 +7976,7 @@ window.addEventListener('beforeunload', function () {
   };
   async function activateOwnerWallet(derived, seal, pass){
     Foxchain.privateKey=null; Foxchain.ed25519=derived; Foxchain._sessionSeal=null;
-    Foxchain.wallet={address:await foxOwnerAddressFromSeal(seal),name:currentLang==='en'?'Foxchain Owner':'مالک Foxchain',isOwnerSeal:true};
+    Foxchain.wallet={address:await window.FoxOwnerAddressFromSeal(seal),name:currentLang==='en'?'Foxchain Owner':'مالک Foxchain',isOwnerSeal:true};
     await registerFoxOwnerPublicKey();
     Foxchain.mode='foxchain'; localStorage.setItem('foxchainMode','foxchain');
     state.currentPassword=pass; state.unlocked=true;
@@ -7995,7 +7997,7 @@ window.addEventListener('beforeunload', function () {
         if(pass.length<8) throw new Error(currentLang==='en'?'Use a password with at least 8 characters':'رمز والت باید حداقل ۸ کاراکتر باشد.');
         if(pass!==pass2) throw new Error(currentLang==='en'?'Passwords do not match':'رمزها یکسان نیستند.');
         const derived=await window.FoxDeriveOwnerEd25519(seal);
-        const address=await foxOwnerAddressFromSeal(seal);
+        const address=await window.FoxOwnerAddressFromSeal(seal);
         const info=await window.foxchainApi('/api/info');
         if(!info.owner || address.toLowerCase()!==String(info.owner).toLowerCase()) throw new Error(currentLang==='en'?'This is not the owner seal for this network':'این مهر متعلق به مالک این شبکه نیست.');
         derived.address=address;
@@ -8013,7 +8015,7 @@ window.addEventListener('beforeunload', function () {
         if(!String(raw).startsWith('SEAL:')) throw new Error('داده رمزنگاری‌شده والت مالک نامعتبر است.');
         const seal=String(raw).slice(5);
         const derived=await window.FoxDeriveOwnerEd25519(seal);
-        const address=await foxOwnerAddressFromSeal(seal);
+        const address=await window.FoxOwnerAddressFromSeal(seal);
         const info=await window.foxchainApi('/api/info');
         if(!info.owner || address.toLowerCase()!==String(info.owner).toLowerCase() || address.toLowerCase()!==String(saved.address).toLowerCase()) throw new Error(currentLang==='en'?'Owner verification failed':'تأیید مالک ناموفق بود.');
         derived.address=address;
@@ -8034,7 +8036,7 @@ window.addEventListener('beforeunload', function () {
       const seal=String(raw).slice(5);
       if(!Foxchain.rpc) setFoxchainRpc('https://foxchain-production.up.railway.app');
       const derived=await window.FoxDeriveOwnerEd25519(seal);
-      const address=await foxOwnerAddressFromSeal(seal);
+      const address=await window.FoxOwnerAddressFromSeal(seal);
       const info=await window.foxchainApi('/api/info');
       if(!info.owner || address.toLowerCase()!==String(info.owner).toLowerCase() || address.toLowerCase()!==String(saved.address).toLowerCase()) return false;
       derived.address=address;
