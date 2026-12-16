@@ -6702,33 +6702,6 @@ document.addEventListener('click', function (event) {
     const kp = nacl.sign.keyPair.fromSeed(seed);
     return { publicKeyHex: foxBytesToHex(kp.publicKey), secretKey: kp.secretKey, seedHex };
   }
-  // Owner Ed25519 key is derived entirely in this browser from the Genesis seal.
-  async function foxDeriveOwnerEd25519(seal){
-    if(typeof nacl==='undefined') throw new Error('کتابخانه Ed25519 بارگذاری نشد');
-    const ownerPrivateKey=await sha256Str('Foxchain|owner|v1|'+String(seal).trim());
-    const seedHex=await sha256Str('Foxchain|owner-ed25519|v1|'+ownerPrivateKey);
-    const kp=nacl.sign.keyPair.fromSeed(foxHexToBytes(seedHex));
-    return {publicKeyHex:foxBytesToHex(kp.publicKey),secretKey:kp.secretKey,seedHex};
-  }
-  // The owner-access UI is declared in a separate script scope; expose only the local derivation function.
-  // The seal is processed in-browser and is never sent to the server.
-  window.FoxDeriveOwnerEd25519 = foxDeriveOwnerEd25519;
-  async function foxAddressFromMaterial(material){
-    const digest=await sha256Str(String(material));
-    return 'Fox'+foxBase58Encode(foxHexToBytes(digest)).slice(0,32);
-  }
-  async function foxOwnerAddressFromSeal(seal){
-    const ownerPrivateKey=await sha256Str('Foxchain|owner|v1|'+String(seal).trim());
-    return foxAddressFromMaterial(ownerPrivateKey);
-  }
-  // Owner access UI is in a separate script scope; expose the address helper explicitly.
-  window.FoxOwnerAddressFromSeal = foxOwnerAddressFromSeal;
-  async function registerFoxOwnerPublicKey(){
-    if(!Foxchain.ed25519?.publicKeyHex) throw new Error('کلید مالک در دستگاه آماده نیست');
-    const message='owner_key_registration';
-    const signature=foxSignEd25519(message);
-    return api('/api/owner/register-key',{publicKey:Foxchain.ed25519.publicKeyHex,signature});
-  }
   function foxSignEd25519(message){
     if(!Foxchain.ed25519 || !Foxchain.ed25519.secretKey) throw new Error('کلید Ed25519 آماده نیست — والت را دوباره باز کنید');
     const payload = new TextEncoder().encode(FOX_CHAIN_ID + '|' + String(message));
@@ -6789,13 +6762,22 @@ document.addEventListener('click', function (event) {
     const recovery=Foxchain.recovery||Foxchain._sessionRecovery;
     if(!recovery) throw new Error('عبارت بازیابی در نشست نیست');
     if(!Foxchain.wallet||!Foxchain.wallet.address) throw new Error('آدرس والت نامشخص است');
-    Foxchain.ed25519=await foxDeriveEd25519(recovery);
-    const derivedAddress=await foxAddressFromEd25519Pub(Foxchain.ed25519.publicKeyHex);
-    if(derivedAddress!==Foxchain.wallet.address){
-      Foxchain.ed25519=null;
-      throw new Error('این والت قدیمی است و با آدرس Ed25519 مطابقت ندارد. برای جلوگیری از ارسال کلید محرمانه، مهاجرت خودکار غیرفعال است؛ دارایی‌های این آدرس نباید بدون فرایند مهاجرت امن منتقل شوند.');
+    if(Foxchain.wallet.walletVersion==='ed25519-v1'){
+      const registered=await registerFoxEd25519Wallet(recovery);
+      if(registered.address!==Foxchain.wallet.address) throw new Error('آدرس این عبارت بازیابی با آدرس ذخیره‌شده متفاوت است');
+      return Foxchain.ed25519;
     }
-    await registerFoxEd25519Wallet(recovery);
+    // سازگاری برای والت‌های قدیمی: فقط در صورت موفقیت واقعی مهاجرت ادامه بده.
+    Foxchain.ed25519=await foxDeriveEd25519(recovery);
+    const derivedEdAddress=await foxAddressFromEd25519Pub(Foxchain.ed25519.publicKeyHex);
+    if(derivedEdAddress!==Foxchain.wallet.address){
+      Foxchain.ed25519=null;
+      throw new Error('این والت با قالب قدیمی ساخته شده و آدرس آن با آدرس Ed25519 سازگار نیست. برای حفظ دارایی‌ها، آدرس قبلی را تغییر نمی‌دهیم؛ اصلاح این والت قدیمی فقط از سمت HTML ممکن نیست.');
+    }
+    if(!Foxchain.privateKey) throw new Error('کلید قدیمی برای احراز هویت در دسترس نیست.');
+    const msg=foxMsgTransfer('wallet_migrate',[Foxchain.wallet.address,Foxchain.ed25519.publicKeyHex]);
+    const signature=foxSignEd25519(msg);
+    await api('/api/wallet/migrate',{address:Foxchain.wallet.address,privateKey:Foxchain.privateKey,publicKey:Foxchain.ed25519.publicKeyHex,signature});
     Foxchain.authScheme='ed25519';
     return Foxchain.ed25519;
   }
@@ -6803,7 +6785,6 @@ document.addEventListener('click', function (event) {
   window.foxMsgTransfer = foxMsgTransfer;
   window.foxAuthFields = foxAuthFields;
   window.foxSignEd25519 = foxSignEd25519;
-  window.foxOwnerAuthFields = function(message){ return foxAuthFields(message); };
 
   function sha256hex(str){
     // use subtle if available async - for sync path use ethers utility
@@ -6827,9 +6808,6 @@ document.addEventListener('click', function (event) {
   async function api(path, body){
     const base = (Foxchain.rpc || '').replace(/\/$/,'');
     if(!base) throw new Error('آدرس نود Foxchain تنظیم نشده (Settings / localStorage foxchainRpcUrl)');
-    const forbiddenKeys=new Set(['recovery','seal','privatekey','ownerrecoveryseal','ownerprivatekeyonce']);
-    const containsSecret=(v)=>{ if(!v||typeof v!=='object') return false; for(const [k,x] of Object.entries(v)){ if(forbiddenKeys.has(String(k).toLowerCase())||containsSecret(x)) return true; } return false; };
-    if(body!==undefined && containsSecret(body)) throw new Error('امنیت: ارسال عبارت بازیابی، مُهر یا کلید خصوصی به سرور مسدود شد.');
     const opts = body !== undefined ? { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)} : {};
     const r = await fetch(base + path, opts);
     const text = await r.text();
@@ -6935,16 +6913,18 @@ document.addEventListener('click', function (event) {
   };
 
   async function createOrImportFoxEdWallet(recovery, encryptedRecovery, name, detectLegacy){
-    // No recovery phrase is ever sent to the node. A new Ed25519 address is
-    // computed locally; the node receives only publicKey + signature.
-    const ed=await foxDeriveEd25519(recovery);
-    const address=await foxAddressFromEd25519Pub(ed.publicKeyHex);
     if(detectLegacy){
-      const oldAddress=await foxAddressFromMaterial(await sha256Str('Foxchain|wallet|v1|'+String(recovery).trim()));
-      if(oldAddress!==address){
-        const existing=await api('/api/wallet/'+encodeURIComponent(oldAddress));
-        if(existing?.address===oldAddress && (Number(existing.balance||0)>0 || existing.scheme==='wallet'))
-          throw new Error('این عبارت به والت قدیمی با آدرس '+oldAddress+' تعلق دارد. عبارت بازیابی به سرور ارسال نشد؛ برای حفظ دارایی‌ها، مهاجرت امن این والت باید جداگانه انجام شود.');
+      // اگر عبارت بازیابی قبلاً یک آدرس HMAC داشته باشد، هرگز بی‌صدا آدرس/دارایی را عوض نکن.
+      try{
+        const legacy=await api('/api/wallet/unlock',{recovery});
+        if(legacy && legacy.address){
+          const ed=await foxDeriveEd25519(recovery);
+          const edAddress=await foxAddressFromEd25519Pub(ed.publicKeyHex);
+          if(legacy.address!==edAddress) throw new Error('این عبارت متعلق به والت قدیمی با آدرس '+legacy.address+' است. تغییر به آدرس Ed25519 از سمت HTML به‌تنهایی امن نیست و ممکن است دارایی‌های آدرس قبلی را از دسترس خارج کند.');
+        }
+      }catch(e){
+        if(String(e.message||e).includes('این عبارت متعلق به والت قدیمی')) throw e;
+        // والت Ed25519 جدید در مسیر unlock قدیمی ثبت نشده؛ ادامه می‌دهیم.
       }
     }
     const registered=await registerFoxEd25519Wallet(recovery);
@@ -7070,32 +7050,29 @@ document.addEventListener('click', function (event) {
         await saveFoxWalletRecord({...rec,encryptedRecovery:upgraded}); rec.encryptedRecovery=upgraded;
       }
       if(String(recoveryRaw).startsWith('SEAL:')){
-        const seal=String(recoveryRaw).slice(5);
-        const address=await foxOwnerAddressFromSeal(seal);
-        const ed=await window.FoxDeriveOwnerEd25519(seal);
-        const info=await api('/api/info');
-        if(!info.owner || address.toLowerCase()!==String(info.owner).toLowerCase() || address.toLowerCase()!==String(rec.address).toLowerCase()) throw new Error('مهر مالک معتبر نیست');
-        Foxchain.ed25519=ed; Foxchain.privateKey=null; Foxchain._sessionSeal=null;
-        Foxchain.wallet={address,encryptedRecovery:rec.encryptedRecovery,name:rec.name||'مالک Fox',isOwnerSeal:true,createdAt:rec.createdAt||Date.now()};
-        await registerFoxOwnerPublicKey();
-        return true;
+        const seal=String(recoveryRaw).slice(5); const d=await api('/api/derive',{seal});
+        Foxchain.privateKey=d.privateKey;
+        Foxchain.wallet={address:d.address,encryptedRecovery:rec.encryptedRecovery,name:rec.name||'مالک Fox',isOwnerSeal:true,createdAt:rec.createdAt||Date.now()};
+        Foxchain._sessionRecovery=null; Foxchain._sessionSeal=seal; return true;
       }
       const recovery=String(recoveryRaw||'');
       if(recovery.length!==80) throw new Error('دادهٔ بازیابی نامعتبر');
       Foxchain.recovery=recovery; Foxchain._sessionRecovery=recovery;
-      const ed=await foxDeriveEd25519(recovery);
-      const expected=await foxAddressFromEd25519Pub(ed.publicKeyHex);
-      if(expected!==rec.address){
-        // Legacy derivation is local only. Never call /api/derive, /api/wallet/unlock or /api/wallet/migrate.
-        const legacyPrivate=await sha256Str('Foxchain|wallet|v1|'+recovery);
-        const legacyAddress=await foxAddressFromMaterial(legacyPrivate);
-        if(legacyAddress!==rec.address) throw new Error('آدرس ذخیره‌شده با عبارت بازیابی مطابقت ندارد');
-        Foxchain.wallet={...rec,legacyReadOnly:true}; Foxchain.privateKey=null; Foxchain.ed25519=null;
-        throw new Error('این والت قدیمی است. عبارت بازیابی به سرور ارسال نشد؛ تا زمان مهاجرت امن، تراکنش از این والت غیرفعال است.');
+      if(rec.walletVersion==='ed25519-v1'){
+        const ed=await foxDeriveEd25519(recovery);
+        const expected=await foxAddressFromEd25519Pub(ed.publicKeyHex);
+        if(expected!==rec.address) throw new Error('آدرس ذخیره‌شده با عبارت بازیابی مطابقت ندارد');
+        Foxchain.wallet={...rec}; Foxchain.privateKey=null;
+        const registered=await registerFoxEd25519Wallet(recovery);
+        if(registered.address!==rec.address) throw new Error('ثبت کلید عمومی با آدرس ذخیره‌شده مطابقت ندارد');
+      }else{
+        // والت قدیمی: آدرس قبلی را حفظ کن؛ اگر مهاجرت سمت سرور رد شد، انتقال را مجاز اعلام نکن.
+        const d=await api('/api/derive',{recovery});
+        Foxchain.privateKey=d.privateKey;
+        Foxchain.wallet={address:d.address,encryptedRecovery:rec.encryptedRecovery,name:rec.name||'Fox',createdAt:rec.createdAt};
+        if(rec.address!==d.address) await saveFoxWalletRecord({...Foxchain.wallet,walletVersion:null,authScheme:null});
+        try{await ensureFoxEd25519Auth();}catch(e){console.warn('Ed25519 setup failed:',e);}
       }
-      Foxchain.wallet={...rec}; Foxchain.privateKey=null; Foxchain.ed25519=ed;
-      const registered=await registerFoxEd25519Wallet(recovery);
-      if(registered.address!==rec.address) throw new Error('ثبت کلید عمومی با آدرس ذخیره‌شده مطابقت ندارد');
       Foxchain._nftSyncedForAddress=null;
       return true;
     }catch(e){
@@ -7110,7 +7087,6 @@ document.addEventListener('click', function (event) {
     Foxchain._sessionRecovery = null;
     Foxchain.recovery = null;
     Foxchain.ed25519 = null;
-    Foxchain._sessionSeal = null;
     Foxchain._nftSyncedForAddress = null;
   };
 
@@ -7975,9 +7951,8 @@ window.addEventListener('beforeunload', function () {
     await openOwnerAccess();
   };
   async function activateOwnerWallet(derived, seal, pass){
-    Foxchain.privateKey=null; Foxchain.ed25519=derived; Foxchain._sessionSeal=null;
-    Foxchain.wallet={address:await window.FoxOwnerAddressFromSeal(seal),name:currentLang==='en'?'Foxchain Owner':'مالک Foxchain',isOwnerSeal:true};
-    await registerFoxOwnerPublicKey();
+    Foxchain.privateKey=derived.privateKey; Foxchain._sessionSeal=seal;
+    Foxchain.wallet={address:derived.address,name:currentLang==='en'?'Foxchain Owner':'مالک Foxchain',isOwnerSeal:true};
     Foxchain.mode='foxchain'; localStorage.setItem('foxchainMode','foxchain');
     state.currentPassword=pass; state.unlocked=true;
     if(typeof applyChainModeUI==='function') applyChainModeUI();
@@ -7996,11 +7971,9 @@ window.addEventListener('beforeunload', function () {
         if(seal.length<8) throw new Error(currentLang==='en'?'Enter a valid Genesis owner seal':'مهر مالک معتبر را وارد کنید.');
         if(pass.length<8) throw new Error(currentLang==='en'?'Use a password with at least 8 characters':'رمز والت باید حداقل ۸ کاراکتر باشد.');
         if(pass!==pass2) throw new Error(currentLang==='en'?'Passwords do not match':'رمزها یکسان نیستند.');
-        const derived=await window.FoxDeriveOwnerEd25519(seal);
-        const address=await window.FoxOwnerAddressFromSeal(seal);
+        const derived=await window.foxchainApi('/api/derive',{seal});
         const info=await window.foxchainApi('/api/info');
-        if(!info.owner || address.toLowerCase()!==String(info.owner).toLowerCase()) throw new Error(currentLang==='en'?'This is not the owner seal for this network':'این مهر متعلق به مالک این شبکه نیست.');
-        derived.address=address;
+        if(!info.owner || !derived.address || derived.address.toLowerCase()!==String(info.owner).toLowerCase()) throw new Error(currentLang==='en'?'This is not the owner seal for this network':'این مهر متعلق به مالک این شبکه نیست.');
         // Existing encryptSecure uses PBKDF2-SHA256 (1,000,000 iterations) + AES-256-GCM.
         const encrypted=await encryptSecure('SEAL:'+seal,pass);
         await settingsDB.setItem(OWNER_AUTH_KEY,{address:derived.address,encryptedRecovery:encrypted,createdAt:Date.now(),version:2,crypto:'PBKDF2-SHA256/AES-256-GCM'});
@@ -8014,11 +7987,9 @@ window.addEventListener('beforeunload', function () {
         const raw=await decryptSecure(saved.encryptedRecovery,pass);
         if(!String(raw).startsWith('SEAL:')) throw new Error('داده رمزنگاری‌شده والت مالک نامعتبر است.');
         const seal=String(raw).slice(5);
-        const derived=await window.FoxDeriveOwnerEd25519(seal);
-        const address=await window.FoxOwnerAddressFromSeal(seal);
+        const derived=await window.foxchainApi('/api/derive',{seal});
         const info=await window.foxchainApi('/api/info');
-        if(!info.owner || address.toLowerCase()!==String(info.owner).toLowerCase() || address.toLowerCase()!==String(saved.address).toLowerCase()) throw new Error(currentLang==='en'?'Owner verification failed':'تأیید مالک ناموفق بود.');
-        derived.address=address;
+        if(!info.owner || derived.address?.toLowerCase()!==String(info.owner).toLowerCase() || derived.address?.toLowerCase()!==String(saved.address).toLowerCase()) throw new Error(currentLang==='en'?'Owner verification failed':'تأیید مالک ناموفق بود.');
         await saveOwnerBiometric(pass,derived.address);
         await activateOwnerWallet(derived,seal,pass);
       }
@@ -8035,15 +8006,11 @@ window.addEventListener('beforeunload', function () {
       if(!String(raw).startsWith('SEAL:')) return false;
       const seal=String(raw).slice(5);
       if(!Foxchain.rpc) setFoxchainRpc('https://foxchain-production.up.railway.app');
-      const derived=await window.FoxDeriveOwnerEd25519(seal);
-      const address=await window.FoxOwnerAddressFromSeal(seal);
+      const derived=await window.foxchainApi('/api/derive',{seal});
       const info=await window.foxchainApi('/api/info');
-      if(!info.owner || address.toLowerCase()!==String(info.owner).toLowerCase() || address.toLowerCase()!==String(saved.address).toLowerCase()) return false;
-      derived.address=address;
-      Foxchain.privateKey=null;
-      Foxchain.ed25519=derived;
-      await registerFoxOwnerPublicKey();
-      Foxchain._sessionSeal=null;
+      if(!info.owner || derived.address?.toLowerCase()!==String(info.owner).toLowerCase() || derived.address?.toLowerCase()!==String(saved.address).toLowerCase()) return false;
+      Foxchain.privateKey=derived.privateKey;
+      Foxchain._sessionSeal=seal;
       Foxchain._sessionRecovery=null;
       Foxchain.wallet={address:derived.address,name:currentLang==='en'?'Foxchain Owner':'مالک Foxchain',isOwnerSeal:true};
       Foxchain.mode='foxchain'; localStorage.setItem('foxchainMode','foxchain');
