@@ -6697,7 +6697,7 @@ document.addEventListener('click', function (event) {
   }
   async function foxDeriveEd25519(recovery){
     if(typeof nacl==='undefined') throw new Error('کتابخانه Ed25519 بارگذاری نشد');
-    const seedHex = await sha256Str('Foxchain|ed25519|seed|v1|' + String(recovery).trim());
+    const seedHex = await sha256Str('Foxchain|owner|v1|' + String(recovery).trim());
     const seed = foxHexToBytes(seedHex);
     const kp = nacl.sign.keyPair.fromSeed(seed);
     return { publicKeyHex: foxBytesToHex(kp.publicKey), secretKey: kp.secretKey, seedHex };
